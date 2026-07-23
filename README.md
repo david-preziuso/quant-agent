@@ -173,6 +173,19 @@ curl -X POST http://localhost:8000/api/v1/research-runs \
 
 Or use **Run Research Cycle** on the dashboard.
 
+### AI Research Brief
+
+The completed daily brief separates **research conclusions** from **pipeline operations**:
+
+1. **Executive Research Summary** — insight-first narrative  
+2. **What the AI Learned** — conclusions from completed experiments only (no UUIDs / run logs)  
+3. **Recommended Next Research** — structured follow-ups (`PROPOSED`; not auto-executed)  
+4. **Top Research Opportunities** — Research Opportunity Score = unusualness / information richness, **not** expected return  
+5. **Run Summary** — operational counts  
+6. **Detailed pipeline outcomes** — drill-downs  
+
+Follow-up recommendations are stored in `research_recommendations` with lineage to the source run, opportunity, hypothesis, and critic evaluation. They default to `PROPOSED` and are never automatically queued or executed in this release.
+
 ### Automatic daily schedule (5:00 PM ET)
 
 The API process starts APScheduler on boot. By default it runs a full research cycle at **5:00 PM America/New_York** on **NYSE trading days only**.
