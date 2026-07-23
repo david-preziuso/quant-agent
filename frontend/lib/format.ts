@@ -1,7 +1,81 @@
-import type { AgentActivityStatus, EvaluationStatus, ResearchRunState } from "./types";
+import type {
+  AgentActivityStatus,
+  AnomalyType,
+  EvaluationStatus,
+  HypothesisPipelineOutcome,
+  OpportunityPriority,
+  ResearchRunState,
+} from "./types";
 
 export function shortId(id: string, len = 8): string {
   return id.slice(0, len);
+}
+
+export function signalStrength(severity: number, strength?: number): number {
+  if (typeof strength === "number" && Number.isFinite(strength)) {
+    return Math.max(0, Math.min(100, Math.round(strength)));
+  }
+  return Math.max(0, Math.min(100, Math.round(severity * 100)));
+}
+
+export function anomalyTypeLabel(type: AnomalyType | string): string {
+  switch (type) {
+    case "UNUSUALLY_HIGH_VOLUME":
+      return "Unusually high volume";
+    case "UNUSUALLY_LOW_VOLUME":
+      return "Unusually low volume";
+    case "ABNORMAL_VOLUME":
+      return "Abnormal volume";
+    case "MOMENTUM":
+      return "Momentum";
+    case "VOLATILITY_SPIKE":
+      return "Volatility spike";
+    case "LARGE_PRICE_MOVE":
+      return "Large price move";
+    default:
+      return String(type).replace(/_/g, " ").toLowerCase();
+  }
+}
+
+export function pipelineOutcomeLabel(outcome: HypothesisPipelineOutcome | string): string {
+  return String(outcome).replace(/_/g, " ");
+}
+
+export function pipelineOutcomeTone(
+  outcome: HypothesisPipelineOutcome | string | null | undefined,
+): "neutral" | "active" | "ok" | "bad" | "warn" {
+  switch (outcome) {
+    case "PROMISING":
+      return "ok";
+    case "NEEDS_MORE_RESEARCH":
+      return "warn";
+    case "REJECTED":
+    case "REJECTED_BEFORE_BACKTESTING":
+    case "RESEARCH_PLANNING_FAILED":
+    case "INSUFFICIENT_DATA":
+    case "BACKTEST_FAILED":
+      return "bad";
+    case "ADVANCED_TO_BACKTESTING":
+    case "GENERATED":
+      return "active";
+    case "SKIPPED_DUPLICATE":
+      return "neutral";
+    default:
+      return "neutral";
+  }
+}
+
+export function priorityTone(
+  priority: OpportunityPriority,
+): "neutral" | "active" | "ok" | "bad" | "warn" {
+  switch (priority) {
+    case "HIGH":
+      return "warn";
+    case "MEDIUM":
+      return "active";
+    default:
+      return "neutral";
+  }
 }
 
 export function formatDateTime(value: string | null | undefined): string {

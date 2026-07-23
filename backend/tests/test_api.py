@@ -120,6 +120,15 @@ async def test_create_and_list_research_run(client: AsyncClient):
     assert anomalies.status_code == 200
     assert isinstance(anomalies.json(), list)
 
+    opportunities = await client.get(f"/api/v1/opportunities?runId={run_id}")
+    assert opportunities.status_code == 200
+    assert "opportunities" in opportunities.json()
+
+    hypotheses = await client.get(f"/api/v1/hypotheses?runId={run_id}")
+    assert hypotheses.status_code == 200
+    hyp_body = hypotheses.json()
+    assert "artifacts" in hyp_body
+
     listing = await client.get("/api/v1/research-runs")
     assert listing.status_code == 200
     assert any(r["research_run_id"] == run_id for r in listing.json())

@@ -45,13 +45,30 @@ def test_enrich_ohlcv_adds_features():
     assert pd.isna(enriched["return_1d"].iloc[0])
 
 
-def test_detect_abnormal_volume():
+def test_detect_high_volume():
     df = _make_ohlcv()
     # Spike last volume
     df.iloc[-1, df.columns.get_loc("volume")] = df["volume"].iloc[-30:-1].mean() * 5
     anomalies = detect_anomalies_for_symbol("TEST", df)
     types = {a.anomaly_type for a in anomalies}
-    assert AnomalyType.ABNORMAL_VOLUME in types
+    assert AnomalyType.UNUSUALLY_HIGH_VOLUME in types
+    assert AnomalyType.ABNORMAL_VOLUME not in types
+
+
+def test_detect_low_volume():
+    df = _make_ohlcv()
+    df.iloc[-1, df.columns.get_loc("volume")] = max(1.0, df["volume"].iloc[-30:-1].mean() * 0.05)
+    anomalies = detect_anomalies_for_symbol("TEST", df)
+    types = {a.anomaly_type for a in anomalies}
+    assert AnomalyType.UNUSUALLY_LOW_VOLUME in types
+    high = next(a for a in anomalies if a.anomaly_type == AnomalyType.UNUSUALLY_LOW_VOLUME)
+    assert high.supporting_metrics["volume_zscore_30d"] < 0
+    assert 0 <= high.signal_strength <= 100
+
+
+def test_detect_abnormal_volume():
+    # Backward-compat alias retained on enum; detectors emit HIGH/LOW
+    assert AnomalyType.ABNORMAL_VOLUME.value == "ABNORMAL_VOLUME"
 
 
 def test_detect_large_price_move():

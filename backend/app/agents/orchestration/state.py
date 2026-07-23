@@ -29,6 +29,7 @@ class GraphState(TypedDict, total=False):
     retry_counts: Annotated[dict[str, int], merge_dicts]
 
     anomalies: Annotated[list[dict[str, Any]], extend_list]
+    opportunities: Annotated[list[dict[str, Any]], extend_list]
     hypotheses: Annotated[list[dict[str, Any]], extend_list]
     memory_decisions: Annotated[list[dict[str, Any]], extend_list]
     plans: Annotated[list[dict[str, Any]], extend_list]
@@ -58,6 +59,7 @@ def initial_graph_state(
         error=None,
         retry_counts={},
         anomalies=[],
+        opportunities=[],
         hypotheses=[],
         memory_decisions=[],
         plans=[],
@@ -67,7 +69,9 @@ def initial_graph_state(
         counts={
             "assets_analyzed": 0,
             "anomalies_detected": 0,
+            "opportunities_identified": 0,
             "hypotheses_generated": 0,
+            "hypotheses_advanced_to_backtesting": 0,
             "strategies_backtested": 0,
             "passed_validation": 0,
             "promising": 0,

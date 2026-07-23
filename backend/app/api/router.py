@@ -2,11 +2,12 @@
 
 from fastapi import APIRouter
 
-from app.api.routes import anomalies, health, hypotheses, reports, research_runs
+from app.api.routes import anomalies, health, hypotheses, opportunities, reports, research_runs
 
 api_router = APIRouter()
 api_router.include_router(health.router)
 api_router.include_router(research_runs.router)
 api_router.include_router(anomalies.router)
+api_router.include_router(opportunities.router)
 api_router.include_router(hypotheses.router)
 api_router.include_router(reports.router)

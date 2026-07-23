@@ -4,8 +4,12 @@ import type {
   HumanReviewAction,
   HumanReviewResponse,
   Hypothesis,
+  HypothesisArtifact,
+  HypothesisArtifactListResponse,
   MarketAnomaly,
+  OpportunityListResponse,
   ResearchBrief,
+  ResearchOpportunity,
   ResearchReport,
   ResearchRunDetail,
 } from "./types";
@@ -86,12 +90,31 @@ export const api = {
     return request(`/api/v1/anomalies?runId=${runId}`);
   },
 
+  listOpportunities(runId: string): Promise<ResearchOpportunity[]> {
+    return request<OpportunityListResponse>(
+      `/api/v1/opportunities?runId=${runId}`,
+    ).then((res) => res.opportunities);
+  },
+
+  listHypothesisArtifacts(runId: string): Promise<HypothesisArtifact[]> {
+    return request<HypothesisArtifactListResponse>(
+      `/api/v1/hypotheses?runId=${runId}`,
+    ).then((res) => res.artifacts);
+  },
+
+  /** @deprecated Prefer listHypothesisArtifacts — list endpoint returns artifacts. */
   listHypotheses(runId: string): Promise<Hypothesis[]> {
-    return request(`/api/v1/hypotheses?runId=${runId}`);
+    return this.listHypothesisArtifacts(runId).then((artifacts) =>
+      artifacts.map((a) => a.hypothesis),
+    );
   },
 
   getHypothesis(id: string): Promise<Hypothesis> {
     return request(`/api/v1/hypotheses/${id}`);
+  },
+
+  getHypothesisArtifact(id: string): Promise<HypothesisArtifact> {
+    return request(`/api/v1/hypotheses/${id}/artifact`);
   },
 
   reviewHypothesis(

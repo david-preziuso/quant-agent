@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -12,8 +13,10 @@ from app.schemas.domain import (
     EvaluationResult,
     EvaluationStatus,
     Hypothesis,
+    HypothesisArtifact,
     MarketAnomaly,
     MemoryAction,
+    ResearchOpportunity,
     ResearchPlan,
     ResearchReport,
     ResearchRunCounts,
@@ -38,6 +41,7 @@ class MonitoringRequest(BaseModel):
 
 class MonitoringResult(BaseModel):
     anomalies: list[MarketAnomaly]
+    opportunities: list[ResearchOpportunity] = Field(default_factory=list)
     assets_analyzed: int
 
 
@@ -48,6 +52,7 @@ class MonitoringResult(BaseModel):
 
 class HypothesisRequest(BaseModel):
     anomalies: list[MarketAnomaly]
+    opportunities: list[ResearchOpportunity] = Field(default_factory=list)
     max_hypotheses: int = Field(default=5, ge=1, le=20)
 
 
@@ -143,6 +148,12 @@ class ResearchBrief(BaseModel):
     counts: ResearchRunCounts
     promising_hypothesis_ids: list[UUID] = Field(default_factory=list)
     reports: list[ResearchReport] = Field(default_factory=list)
+    executive_summary: str = ""
+    what_the_ai_found: list[str] = Field(default_factory=list)
+    research_outcomes: dict[str, list[Any]] = Field(default_factory=dict)
+    recommended_next_research: list[str] = Field(default_factory=list)
+    opportunities: list[ResearchOpportunity] = Field(default_factory=list)
+    funnel: ResearchRunCounts | None = None
 
 
 class HumanReviewRequest(BaseModel):
@@ -160,6 +171,16 @@ class HumanReviewResponse(BaseModel):
 class ActivityListResponse(BaseModel):
     research_run_id: UUID
     activities: list[AgentActivityEvent]
+
+
+class OpportunityListResponse(BaseModel):
+    research_run_id: UUID
+    opportunities: list[ResearchOpportunity]
+
+
+class HypothesisArtifactListResponse(BaseModel):
+    research_run_id: UUID
+    artifacts: list[HypothesisArtifact]
 
 
 class HealthResponse(BaseModel):

@@ -7,7 +7,7 @@ from enum import StrEnum
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, computed_field, model_validator
 
 
 # ---------------------------------------------------------------------------
@@ -35,10 +35,31 @@ class ResearchTrigger(StrEnum):
 
 
 class AnomalyType(StrEnum):
-    ABNORMAL_VOLUME = "ABNORMAL_VOLUME"
+    ABNORMAL_VOLUME = "ABNORMAL_VOLUME"  # backward compat
+    UNUSUALLY_HIGH_VOLUME = "UNUSUALLY_HIGH_VOLUME"
+    UNUSUALLY_LOW_VOLUME = "UNUSUALLY_LOW_VOLUME"
     MOMENTUM = "MOMENTUM"
     VOLATILITY_SPIKE = "VOLATILITY_SPIKE"
     LARGE_PRICE_MOVE = "LARGE_PRICE_MOVE"
+
+
+class HypothesisPipelineOutcome(StrEnum):
+    GENERATED = "GENERATED"
+    ADVANCED_TO_BACKTESTING = "ADVANCED_TO_BACKTESTING"
+    SKIPPED_DUPLICATE = "SKIPPED_DUPLICATE"
+    REJECTED_BEFORE_BACKTESTING = "REJECTED_BEFORE_BACKTESTING"
+    RESEARCH_PLANNING_FAILED = "RESEARCH_PLANNING_FAILED"
+    INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+    BACKTEST_FAILED = "BACKTEST_FAILED"
+    PROMISING = "PROMISING"
+    NEEDS_MORE_RESEARCH = "NEEDS_MORE_RESEARCH"
+    REJECTED = "REJECTED"
+
+
+class OpportunityPriority(StrEnum):
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
 
 
 class HypothesisType(StrEnum):
@@ -154,6 +175,24 @@ class MarketAnomaly(BaseModel):
     supporting_metrics: dict[str, float] = Field(default_factory=dict)
     as_of: date | None = None
 
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def signal_strength(self) -> int:
+        return max(0, min(100, round(self.severity * 100)))
+
+
+class ResearchOpportunity(BaseModel):
+    opportunity_id: UUID = Field(default_factory=uuid4)
+    symbol: str
+    as_of: date | None = None
+    opportunity_score: int = Field(ge=0, le=100)
+    priority: OpportunityPriority
+    anomaly_ids: list[UUID] = Field(default_factory=list)
+    signal_highlights: list[str] = Field(default_factory=list)
+    supporting_metrics: dict[str, float] = Field(default_factory=dict)
+    summary: str
+    source_anomaly_types: list[AnomalyType] = Field(default_factory=list)
+
 
 class Hypothesis(BaseModel):
     hypothesis_id: UUID = Field(default_factory=uuid4)
@@ -168,6 +207,8 @@ class Hypothesis(BaseModel):
     benchmark: str = "SPY"
     confidence: float = Field(ge=0, le=1)
     source_anomalies: list[UUID] = Field(default_factory=list)
+    source_opportunity_id: UUID | None = None
+    research_question: str | None = None
 
 
 class ResearchPlan(BaseModel):
@@ -263,6 +304,16 @@ class ResearchReport(BaseModel):
     critic_evaluation: str
     risks_and_limitations: str
     final_assessment: str
+    # Optional structured fields (nullable for backward compat)
+    research_question: str | None = None
+    classification_rationale: str | None = None
+    strengths: list[str] | None = None
+    weaknesses: list[str] | None = None
+    risk_flags: list[str] | None = None
+    recommended_next_steps: list[str] | None = None
+    validation_score: int | None = None
+    metrics: PerformanceMetrics | None = None
+    plan_snapshot: dict[str, Any] | None = None
 
 
 class AgentActivityEvent(BaseModel):
@@ -282,13 +333,37 @@ class AgentActivityEvent(BaseModel):
 class ResearchRunCounts(BaseModel):
     assets_analyzed: int = 0
     anomalies_detected: int = 0
+    opportunities_identified: int = 0
     hypotheses_generated: int = 0
+    hypotheses_advanced_to_backtesting: int = 0
     strategies_backtested: int = 0
     passed_validation: int = 0
     promising: int = 0
     needs_more_research: int = 0
     rejected: int = 0
     duplicates_skipped: int = 0
+
+
+class PipelineStageEvent(BaseModel):
+    stage: str
+    status: str
+    agent_name: str
+    timestamp: datetime | None = None
+    summary: str = ""
+    reason: str | None = None
+
+
+class HypothesisArtifact(BaseModel):
+    hypothesis: Hypothesis
+    pipeline_outcome: HypothesisPipelineOutcome | None = None
+    pipeline_reason: str | None = None
+    pipeline_stages: list[PipelineStageEvent] = Field(default_factory=list)
+    opportunity: ResearchOpportunity | None = None
+    anomalies: list[MarketAnomaly] = Field(default_factory=list)
+    plan: ResearchPlan | None = None
+    backtest_result: BacktestResult | None = None
+    evaluation: EvaluationResult | None = None
+    report_id: UUID | None = None
 
 
 class ResearchRunSummary(BaseModel):

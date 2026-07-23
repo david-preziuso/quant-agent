@@ -23,7 +23,7 @@ from app.schemas.domain import (
 def test_fallback_volume_anomaly():
     a = MarketAnomaly(
         symbol="NVDA",
-        anomaly_type=AnomalyType.ABNORMAL_VOLUME,
+        anomaly_type=AnomalyType.UNUSUALLY_HIGH_VOLUME,
         severity=0.9,
         description="High volume",
         supporting_metrics={"volume_zscore_30d": 3.0},
@@ -33,6 +33,35 @@ def test_fallback_volume_anomaly():
     assert "NVDA" in h.asset_universe
     assert len(h.signal_conditions) >= 1
     assert h.source_anomalies == [a.anomaly_id]
+
+
+def test_fallback_abnormal_volume_compat():
+    a = MarketAnomaly(
+        symbol="AMD",
+        anomaly_type=AnomalyType.ABNORMAL_VOLUME,
+        severity=0.9,
+        description="Legacy volume",
+    )
+    h = _fallback_hypothesis(a)
+    assert h.hypothesis_type == HypothesisType.VOLUME_CONFIRMED_MOMENTUM
+
+
+def test_fallback_low_volume_mean_reversion():
+    from app.agents.hypothesis.agent import _fallback_from_opportunity
+    from app.schemas.domain import OpportunityPriority, ResearchOpportunity
+
+    opp = ResearchOpportunity(
+        symbol="META",
+        opportunity_score=60,
+        priority=OpportunityPriority.MEDIUM,
+        anomaly_ids=[uuid4()],
+        summary="META low volume",
+        source_anomaly_types=[AnomalyType.UNUSUALLY_LOW_VOLUME],
+    )
+    h = _fallback_from_opportunity(opp)
+    assert h.hypothesis_type == HypothesisType.MEAN_REVERSION
+    assert h.source_opportunity_id == opp.opportunity_id
+    assert h.research_question
 
 
 def test_fallback_volatility_mean_reversion():
@@ -80,7 +109,7 @@ async def test_agent_fallback_persists(db_session: AsyncSession):
         MarketAnomaly(
             anomaly_id=uuid4(),
             symbol="MSFT",
-            anomaly_type=AnomalyType.ABNORMAL_VOLUME,
+            anomaly_type=AnomalyType.UNUSUALLY_HIGH_VOLUME,
             severity=0.85,
             description="Volume",
         ),

@@ -42,7 +42,7 @@ def _artifacts():
     anomaly = MarketAnomaly(
         anomaly_id=uuid4(),
         symbol="NVDA",
-        anomaly_type=AnomalyType.ABNORMAL_VOLUME,
+        anomaly_type=AnomalyType.UNUSUALLY_HIGH_VOLUME,
         severity=0.9,
         description="Volume spike",
     )
@@ -123,6 +123,13 @@ def test_build_report_fallback():
     assert "sharpe=" in report.backtest_summary
     assert "PROMISING" in report.final_assessment
     assert "not investment advice" in report.risks_and_limitations.lower() or "research" in report.risks_and_limitations.lower()
+    assert report.research_question
+    assert report.classification_rationale
+    assert report.validation_score == 70
+    assert report.metrics is not None
+    assert report.plan_snapshot is not None
+    assert report.strengths == ["Adequate sample"]
+    assert "Walk-forward" in (report.recommended_next_steps or [])
 
 
 @pytest_asyncio.fixture
@@ -230,6 +237,11 @@ async def test_brief_and_report_endpoints(db_session: AsyncSession):
         assert body["counts"]["promising"] == 1
         assert len(body["reports"]) == 1
         assert body["promising_hypothesis_ids"] == [str(request.hypothesis.hypothesis_id)]
+        assert "executive_summary" in body
+        assert "what_the_ai_found" in body
+        assert "research_outcomes" in body
+        assert "opportunities" in body
+        assert body["funnel"]["promising"] == 1
 
         got = await client.get(f"/api/v1/reports/{report.report_id}")
         assert got.status_code == 200

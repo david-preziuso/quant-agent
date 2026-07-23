@@ -14,6 +14,7 @@ from app.schemas.agents import ReportRequest
 from app.schemas.domain import (
     BacktestResult,
     EvaluationResult,
+    EvaluationStatus,
     Hypothesis,
     MarketAnomaly,
     ResearchPlan,
@@ -43,6 +44,8 @@ def build_report_fallback(request: ReportRequest) -> ResearchReport:
     result = request.result
     ev = request.evaluation
     m = result.metrics
+
+    research_question = h.research_question or h.hypothesis_statement
 
     why = (
         f"Investigated '{h.title}' because monitoring surfaced related market anomalies "
@@ -78,8 +81,22 @@ def build_report_fallback(request: ReportRequest) -> ResearchReport:
     if ev.weaknesses:
         risks = risks + " Critic weaknesses: " + "; ".join(ev.weaknesses[:3])
 
+    rationale_parts = [
+        f"Classified as {ev.status.value} with validation score {ev.validation_score}/100."
+    ]
+    if ev.weaknesses:
+        rationale_parts.append("Weaknesses: " + "; ".join(ev.weaknesses[:3]) + ".")
+    if ev.risk_flags:
+        rationale_parts.append("Risk flags: " + "; ".join(ev.risk_flags[:3]) + ".")
+    if ev.strengths and ev.status == EvaluationStatus.PROMISING:
+        rationale_parts.append("Supporting strengths: " + "; ".join(ev.strengths[:3]) + ".")
+    if not ev.weaknesses and not ev.risk_flags:
+        rationale_parts.append("No major weaknesses or risk flags were recorded by the critic.")
+    classification_rationale = " ".join(rationale_parts)
+
     assessment = (
         f"Final assessment: {ev.status.value} (score {ev.validation_score}). "
+        f"{classification_rationale} "
         f"{h.hypothesis_statement} "
         "This does not guarantee profitability."
     )
@@ -97,6 +114,17 @@ def build_report_fallback(request: ReportRequest) -> ResearchReport:
         critic_evaluation=critic,
         risks_and_limitations=risks,
         final_assessment=assessment,
+        research_question=research_question,
+        classification_rationale=classification_rationale,
+        strengths=list(ev.strengths) if ev.strengths else [],
+        weaknesses=list(ev.weaknesses) if ev.weaknesses else [],
+        risk_flags=list(ev.risk_flags) if ev.risk_flags else [],
+        recommended_next_steps=list(ev.recommended_next_steps)
+        if ev.recommended_next_steps
+        else [],
+        validation_score=ev.validation_score,
+        metrics=m,
+        plan_snapshot=plan.model_dump(mode="json"),
     )
 
 
@@ -118,6 +146,24 @@ def _normalize_report(report: ResearchReport, request: ReportRequest) -> Researc
             "risks_and_limitations": report.risks_and_limitations
             or fallback.risks_and_limitations,
             "final_assessment": report.final_assessment or fallback.final_assessment,
+            "research_question": report.research_question or fallback.research_question,
+            "classification_rationale": report.classification_rationale
+            or fallback.classification_rationale,
+            "strengths": report.strengths if report.strengths is not None else fallback.strengths,
+            "weaknesses": report.weaknesses
+            if report.weaknesses is not None
+            else fallback.weaknesses,
+            "risk_flags": report.risk_flags
+            if report.risk_flags is not None
+            else fallback.risk_flags,
+            "recommended_next_steps": report.recommended_next_steps
+            if report.recommended_next_steps is not None
+            else fallback.recommended_next_steps,
+            "validation_score": report.validation_score
+            if report.validation_score is not None
+            else fallback.validation_score,
+            "metrics": report.metrics or fallback.metrics,
+            "plan_snapshot": report.plan_snapshot or fallback.plan_snapshot,
         }
     )
 

@@ -46,6 +46,9 @@ class ResearchRun(Base):
 
     activities: Mapped[list[AgentActivity]] = relationship(back_populates="research_run")
     anomalies: Mapped[list[AnomalyRecord]] = relationship(back_populates="research_run")
+    opportunities: Mapped[list[ResearchOpportunityRecord]] = relationship(
+        back_populates="research_run"
+    )
     hypotheses: Mapped[list[HypothesisRecord]] = relationship(back_populates="research_run")
 
 
@@ -120,6 +123,24 @@ class AnomalyRecord(Base):
     research_run: Mapped[ResearchRun] = relationship(back_populates="anomalies")
 
 
+class ResearchOpportunityRecord(Base):
+    __tablename__ = "research_opportunities"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    research_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), index=True
+    )
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    as_of: Mapped[date | None] = mapped_column(Date, nullable=True)
+    opportunity_score: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    priority: Mapped[str] = mapped_column(String(16), nullable=False, default="LOW")
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    anomaly_ids: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+
+    research_run: Mapped[ResearchRun] = relationship(back_populates="opportunities")
+
+
 class HypothesisRecord(Base):
     __tablename__ = "hypotheses"
 
@@ -131,6 +152,9 @@ class HypothesisRecord(Base):
     status: Mapped[str] = mapped_column(String(64), nullable=False, default="PENDING")
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    pipeline_outcome: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pipeline_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    opportunity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     human_review: Mapped[str | None] = mapped_column(String(64), nullable=True)
     human_review_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

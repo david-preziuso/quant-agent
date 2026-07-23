@@ -25,13 +25,31 @@ from app.schemas.domain import (
 def test_market_anomaly_valid():
     a = MarketAnomaly(
         symbol="NVDA",
-        anomaly_type=AnomalyType.ABNORMAL_VOLUME,
+        anomaly_type=AnomalyType.UNUSUALLY_HIGH_VOLUME,
         severity=0.87,
         description="Volume significantly above 30-day average.",
         supporting_metrics={"volume_zscore_30d": 3.1},
     )
     assert a.symbol == "NVDA"
     assert 0 <= a.severity <= 1
+    assert a.signal_strength == 87
+
+
+def test_market_anomaly_signal_strength_clamped():
+    a = MarketAnomaly(
+        symbol="AAPL",
+        anomaly_type=AnomalyType.MOMENTUM,
+        severity=0.004,
+        description="tiny",
+    )
+    assert a.signal_strength == 0
+    b = MarketAnomaly(
+        symbol="AAPL",
+        anomaly_type=AnomalyType.MOMENTUM,
+        severity=1.0,
+        description="max",
+    )
+    assert b.signal_strength == 100
 
 
 def test_market_anomaly_severity_bounds():

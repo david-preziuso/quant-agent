@@ -1,8 +1,18 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { AnomalyTable } from "@/components/AnomalyTable";
+import { HypothesisPipeline } from "@/components/HypothesisPipeline";
+import { OpportunityCard } from "@/components/OpportunityCard";
 import { ReviewActions } from "@/components/ReviewActions";
 import { api, ApiError } from "@/lib/api";
-import { formatPct, shortId } from "@/lib/format";
+import {
+  badgeClass,
+  formatPct,
+  pipelineOutcomeLabel,
+  pipelineOutcomeTone,
+  shortId,
+} from "@/lib/format";
+import type { ResearchPlan } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -10,16 +20,70 @@ interface PageProps {
   params: Promise<{ id: string }>;
 }
 
+function PlanReadable({ plan }: { plan: ResearchPlan }) {
+  return (
+    <div className="space-y-4 text-sm text-ink-300">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-ink-400">
+        <span>
+          {plan.backtest_start} → {plan.backtest_end}
+        </span>
+        <span>hold {plan.holding_period}d</span>
+        <span>bench {plan.benchmark}</span>
+        <span>{plan.transaction_cost_bps} bps</span>
+      </div>
+      <div>
+        <h3 className="mb-1 text-xs uppercase tracking-wider text-ink-500">
+          Entry ({plan.entry_rules.side}, {plan.entry_rules.logic})
+        </h3>
+        <ul className="space-y-1 font-mono text-xs">
+          {plan.entry_rules.conditions.map((c, i) => (
+            <li key={`entry-${i}`}>
+              {c.feature} {c.operator} {c.value}
+              {c.value_high != null ? ` … ${c.value_high}` : ""}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div>
+        <h3 className="mb-1 text-xs uppercase tracking-wider text-ink-500">
+          Exit (hold {plan.exit_rules.holding_period_days}d)
+        </h3>
+        <ul className="space-y-1 font-mono text-xs text-ink-400">
+          {plan.exit_rules.stop_loss_pct != null ? (
+            <li>stop loss {(plan.exit_rules.stop_loss_pct * 100).toFixed(1)}%</li>
+          ) : null}
+          {plan.exit_rules.take_profit_pct != null ? (
+            <li>
+              take profit {(plan.exit_rules.take_profit_pct * 100).toFixed(1)}%
+            </li>
+          ) : null}
+          {plan.exit_rules.conditions.map((c, i) => (
+            <li key={`exit-${i}`}>
+              {c.feature} {c.operator} {c.value}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <p className="font-mono text-xs text-ink-400">
+        Universe: {plan.asset_universe.join(", ")}
+      </p>
+    </div>
+  );
+}
+
 export default async function HypothesisDetailPage({ params }: PageProps) {
   const { id } = await params;
 
-  let hypothesis;
+  let artifact;
   try {
-    hypothesis = await api.getHypothesis(id);
+    artifact = await api.getHypothesisArtifact(id);
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) notFound();
     throw e;
   }
+
+  const { hypothesis, opportunity, anomalies, plan, evaluation, report_id } =
+    artifact;
 
   return (
     <div className="mx-auto max-w-3xl space-y-8">
@@ -41,12 +105,55 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
             {formatPct(hypothesis.confidence)} conf
           </span>
         </div>
-        <div className="flex flex-wrap gap-3 font-mono text-xs text-ink-400">
-          <span>{hypothesis.hypothesis_type}</span>
-          <span>hold {hypothesis.holding_period}d</span>
-          <span>bench {hypothesis.benchmark}</span>
+        <div className="flex flex-wrap items-center gap-3">
+          {artifact.pipeline_outcome ? (
+            <span
+              className={`inline-flex rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide ${badgeClass(pipelineOutcomeTone(artifact.pipeline_outcome))}`}
+            >
+              {pipelineOutcomeLabel(artifact.pipeline_outcome)}
+            </span>
+          ) : null}
+          <span className="font-mono text-xs text-ink-400">
+            {hypothesis.hypothesis_type}
+          </span>
+          <span className="font-mono text-xs text-ink-400">
+            hold {hypothesis.holding_period}d
+          </span>
+          <span className="font-mono text-xs text-ink-400">
+            bench {hypothesis.benchmark}
+          </span>
         </div>
+        {report_id ? (
+          <Link
+            href={`/reports/${report_id}`}
+            className="inline-block text-sm text-accent hover:underline"
+          >
+            View research report
+          </Link>
+        ) : null}
       </div>
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+          Pipeline
+        </h2>
+        <HypothesisPipeline
+          stages={artifact.pipeline_stages}
+          outcome={artifact.pipeline_outcome}
+          reason={artifact.pipeline_reason}
+        />
+      </section>
+
+      {hypothesis.research_question ? (
+        <section className="space-y-2">
+          <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+            Research question
+          </h2>
+          <p className="text-sm leading-relaxed text-ink-200">
+            {hypothesis.research_question}
+          </p>
+        </section>
+      ) : null}
 
       <section className="space-y-2">
         <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
@@ -66,14 +173,43 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
         </p>
       </section>
 
-      <section className="space-y-2">
-        <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
-          Expected behavior
-        </h2>
-        <p className="text-sm leading-relaxed text-ink-300">
-          {hypothesis.expected_behavior}
-        </p>
-      </section>
+      {opportunity ? (
+        <section className="space-y-2">
+          <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+            Source opportunity
+          </h2>
+          <OpportunityCard opportunity={opportunity} />
+        </section>
+      ) : null}
+
+      {anomalies.length > 0 ? (
+        <section className="space-y-2">
+          <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+            Source anomalies
+          </h2>
+          <AnomalyTable anomalies={anomalies} />
+        </section>
+      ) : null}
+
+      {plan ? (
+        <section className="space-y-2">
+          <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+            Research plan
+          </h2>
+          <PlanReadable plan={plan} />
+        </section>
+      ) : null}
+
+      {evaluation ? (
+        <section className="space-y-2">
+          <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+            Critic evaluation
+          </h2>
+          <p className="font-mono text-sm text-ink-200">
+            score {evaluation.validation_score} · {evaluation.status}
+          </p>
+        </section>
+      ) : null}
 
       <section className="space-y-2">
         <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
@@ -115,19 +251,6 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
           </table>
         </div>
       </section>
-
-      {hypothesis.source_anomalies.length > 0 ? (
-        <section className="space-y-2">
-          <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
-            Source anomalies
-          </h2>
-          <ul className="font-mono text-xs text-ink-400">
-            {hypothesis.source_anomalies.map((aid) => (
-              <li key={aid}>{aid}</li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
 
       <ReviewActions hypothesisId={hypothesis.hypothesis_id} />
     </div>

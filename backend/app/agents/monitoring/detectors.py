@@ -39,26 +39,44 @@ def detect_anomalies_for_symbol(
 
     anomalies: list[MarketAnomaly] = []
 
-    # 1) Abnormal volume
+    # 1) Volume anomaly — HIGH vs LOW by sign of z-score
     vz = row.get("volume_zscore_30d")
     if pd.notna(vz) and abs(float(vz)) >= volume_z_threshold:
         severity = min(1.0, abs(float(vz)) / 4.0)
-        anomalies.append(
-            MarketAnomaly(
-                symbol=symbol,
-                anomaly_type=AnomalyType.ABNORMAL_VOLUME,
-                severity=severity,
-                description=(
-                    f"Trading volume z-score {float(vz):.2f} vs 30-day mean "
-                    f"(threshold ±{volume_z_threshold})."
-                ),
-                supporting_metrics={
-                    "volume_zscore_30d": float(vz),
-                    "volume": float(row["volume"]),
-                },
-                as_of=as_of_date,
+        if float(vz) > 0:
+            anomalies.append(
+                MarketAnomaly(
+                    symbol=symbol,
+                    anomaly_type=AnomalyType.UNUSUALLY_HIGH_VOLUME,
+                    severity=severity,
+                    description=(
+                        f"Unusually high trading volume: z-score {float(vz):.2f} vs 30-day mean "
+                        f"(threshold +{volume_z_threshold})."
+                    ),
+                    supporting_metrics={
+                        "volume_zscore_30d": float(vz),
+                        "volume": float(row["volume"]),
+                    },
+                    as_of=as_of_date,
+                )
             )
-        )
+        else:
+            anomalies.append(
+                MarketAnomaly(
+                    symbol=symbol,
+                    anomaly_type=AnomalyType.UNUSUALLY_LOW_VOLUME,
+                    severity=severity,
+                    description=(
+                        f"Unusually low trading volume: z-score {float(vz):.2f} vs 30-day mean "
+                        f"(threshold −{volume_z_threshold})."
+                    ),
+                    supporting_metrics={
+                        "volume_zscore_30d": float(vz),
+                        "volume": float(row["volume"]),
+                    },
+                    as_of=as_of_date,
+                )
+            )
 
     # 2) Short-term momentum
     r5 = row.get("return_5d")

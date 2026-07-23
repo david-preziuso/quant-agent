@@ -2,20 +2,24 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AnomalyTable } from "@/components/AnomalyTable";
 import { BriefSummary } from "@/components/BriefSummary";
-import { HypothesisCard } from "@/components/HypothesisCard";
+import { HypothesisOutcomeList } from "@/components/HypothesisOutcomeList";
+import { OpportunityTable } from "@/components/OpportunityCard";
+import { RunStatusPoller } from "@/components/RunStatusPoller";
 import { api, ApiError } from "@/lib/api";
+import { normalizeCounts } from "@/lib/counts";
 import { badgeClass, formatDateTime, shortId, stateTone } from "@/lib/format";
+import type { HypothesisPipelineOutcome } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 interface PageProps {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; outcome?: string }>;
 }
 
 export default async function RunDetailPage({ params, searchParams }: PageProps) {
   const { id } = await params;
-  const { tab } = await searchParams;
+  const { tab, outcome } = await searchParams;
   const activeTab = tab ?? "overview";
 
   let run;
@@ -26,16 +30,20 @@ export default async function RunDetailPage({ params, searchParams }: PageProps)
     throw e;
   }
 
-  const [anomalies, hypotheses, brief] = await Promise.all([
+  const counts = normalizeCounts(run.counts);
+
+  const [anomalies, opportunities, artifacts, brief] = await Promise.all([
     api.listAnomalies(id).catch(() => []),
-    api.listHypotheses(id).catch(() => []),
+    api.listOpportunities(id).catch(() => []),
+    api.listHypothesisArtifacts(id).catch(() => []),
     api.getResearchRunBrief(id).catch(() => null),
   ]);
 
   const tabs = [
     { id: "overview", label: "Overview" },
     { id: "anomalies", label: `Anomalies (${anomalies.length})` },
-    { id: "hypotheses", label: `Hypotheses (${hypotheses.length})` },
+    { id: "opportunities", label: `Opportunities (${opportunities.length})` },
+    { id: "hypotheses", label: `Hypotheses (${artifacts.length})` },
     { id: "reports", label: `Reports (${brief?.reports.length ?? 0})` },
   ] as const;
 
@@ -68,6 +76,7 @@ export default async function RunDetailPage({ params, searchParams }: PageProps)
         {run.error ? (
           <p className="text-sm text-red-300">{run.error}</p>
         ) : null}
+        <RunStatusPoller state={run.state} />
         <div className="flex flex-wrap gap-3 text-sm">
           <Link
             href={`/activity/${id}`}
@@ -75,24 +84,12 @@ export default async function RunDetailPage({ params, searchParams }: PageProps)
           >
             Agent activity
           </Link>
-          <Link
-            href={`/runs/${id}?tab=anomalies`}
-            className="text-ink-300 hover:text-accent"
-          >
-            Anomalies
-          </Link>
-          <Link
-            href={`/runs/${id}?tab=hypotheses`}
-            className="text-ink-300 hover:text-accent"
-          >
-            Hypotheses
-          </Link>
         </div>
       </div>
 
       <BriefSummary
         runId={id}
-        counts={run.counts}
+        counts={counts}
         headline={brief?.headline}
       />
 
@@ -112,57 +109,91 @@ export default async function RunDetailPage({ params, searchParams }: PageProps)
         ))}
       </nav>
 
-      {activeTab === "overview" || activeTab === "anomalies" ? (
-        activeTab === "anomalies" ? (
-          <section className="space-y-3">
+      {activeTab === "overview" ? (
+        <section className="grid gap-8 lg:grid-cols-2">
+          <div className="space-y-3">
             <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
-              Anomalies
+              Top anomalies
             </h2>
-            <AnomalyTable anomalies={anomalies} />
-          </section>
-        ) : (
-          <section className="grid gap-8 lg:grid-cols-2">
+            <AnomalyTable anomalies={anomalies.slice(0, 8)} />
+            {anomalies.length > 8 ? (
+              <Link
+                href={`/runs/${id}?tab=anomalies`}
+                className="text-sm text-accent hover:underline"
+              >
+                View all {anomalies.length}
+              </Link>
+            ) : null}
+          </div>
+          <div className="space-y-6">
             <div className="space-y-3">
               <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
-                Top anomalies
+                Top opportunities
               </h2>
-              <AnomalyTable anomalies={anomalies.slice(0, 8)} />
-              {anomalies.length > 8 ? (
-                <Link
-                  href={`/runs/${id}?tab=anomalies`}
-                  className="text-sm text-accent hover:underline"
-                >
-                  View all {anomalies.length}
-                </Link>
-              ) : null}
+              {opportunities.length === 0 ? (
+                <p className="text-sm text-ink-400">No opportunities yet.</p>
+              ) : (
+                <OpportunityTable
+                  opportunities={opportunities.slice(0, 5)}
+                  runId={id}
+                />
+              )}
             </div>
             <div className="space-y-3">
               <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
                 Hypotheses
               </h2>
-              {hypotheses.length === 0 ? (
-                <p className="text-sm text-ink-400">No hypotheses yet.</p>
-              ) : (
-                <div>
-                  {hypotheses.slice(0, 5).map((h) => (
-                    <HypothesisCard key={h.hypothesis_id} hypothesis={h} compact />
-                  ))}
-                </div>
-              )}
+              <HypothesisOutcomeList artifacts={artifacts.slice(0, 5)} />
+              {artifacts.length > 5 ? (
+                <Link
+                  href={`/runs/${id}?tab=hypotheses`}
+                  className="text-sm text-accent hover:underline"
+                >
+                  View all {artifacts.length}
+                </Link>
+              ) : null}
             </div>
-          </section>
-        )
+          </div>
+        </section>
+      ) : null}
+
+      {activeTab === "anomalies" ? (
+        <section className="space-y-3">
+          <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+            Anomalies
+          </h2>
+          <AnomalyTable anomalies={anomalies} />
+        </section>
+      ) : null}
+
+      {activeTab === "opportunities" ? (
+        <section className="space-y-3">
+          <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+            Opportunities
+          </h2>
+          <OpportunityTable opportunities={opportunities} runId={id} />
+        </section>
       ) : null}
 
       {activeTab === "hypotheses" ? (
-        <section className="space-y-1">
-          {hypotheses.length === 0 ? (
-            <p className="text-sm text-ink-400">No hypotheses for this run.</p>
-          ) : (
-            hypotheses.map((h) => (
-              <HypothesisCard key={h.hypothesis_id} hypothesis={h} />
-            ))
-          )}
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+              Hypotheses
+            </h2>
+            {outcome ? (
+              <Link
+                href={`/runs/${id}?tab=hypotheses`}
+                className="font-mono text-xs text-accent hover:underline"
+              >
+                Clear filter: {outcome}
+              </Link>
+            ) : null}
+          </div>
+          <HypothesisOutcomeList
+            artifacts={artifacts}
+            outcomeFilter={outcome as HypothesisPipelineOutcome | undefined}
+          />
         </section>
       ) : null}
 

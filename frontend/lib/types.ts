@@ -34,9 +34,25 @@ export type HumanReviewAction =
 
 export type AnomalyType =
   | "ABNORMAL_VOLUME"
+  | "UNUSUALLY_HIGH_VOLUME"
+  | "UNUSUALLY_LOW_VOLUME"
   | "MOMENTUM"
   | "VOLATILITY_SPIKE"
   | "LARGE_PRICE_MOVE";
+
+export type OpportunityPriority = "HIGH" | "MEDIUM" | "LOW";
+
+export type HypothesisPipelineOutcome =
+  | "GENERATED"
+  | "ADVANCED_TO_BACKTESTING"
+  | "SKIPPED_DUPLICATE"
+  | "REJECTED_BEFORE_BACKTESTING"
+  | "RESEARCH_PLANNING_FAILED"
+  | "INSUFFICIENT_DATA"
+  | "BACKTEST_FAILED"
+  | "PROMISING"
+  | "NEEDS_MORE_RESEARCH"
+  | "REJECTED";
 
 export type HypothesisType =
   | "MOMENTUM"
@@ -46,7 +62,9 @@ export type HypothesisType =
 export interface ResearchRunCounts {
   assets_analyzed: number;
   anomalies_detected: number;
+  opportunities_identified: number;
   hypotheses_generated: number;
+  hypotheses_advanced_to_backtesting: number;
   strategies_backtested: number;
   passed_validation: number;
   promising: number;
@@ -73,6 +91,58 @@ export interface CreateResearchRunResponse {
   message: string;
 }
 
+export interface PerformanceMetrics {
+  total_return: number;
+  cagr: number;
+  sharpe: number;
+  sortino: number;
+  max_drawdown: number;
+  win_rate: number;
+  n_trades: number;
+  average_trade_return: number;
+  volatility: number;
+  benchmark_return: number;
+  excess_return: number;
+}
+
+export interface EquityPoint {
+  date: string;
+  equity: number;
+  benchmark_equity: number;
+}
+
+export interface TradeRecord {
+  symbol: string;
+  entry_date: string;
+  exit_date: string;
+  side: "LONG" | "SHORT";
+  entry_price: number;
+  exit_price: number;
+  return_pct: number;
+  cost_bps: number;
+}
+
+export interface BacktestResult {
+  result_id: string;
+  plan_id: string;
+  hypothesis_id: string;
+  config_snapshot: Record<string, unknown>;
+  metrics: PerformanceMetrics;
+  trades: TradeRecord[];
+  equity_curve: EquityPoint[];
+}
+
+export interface EvaluationResult {
+  evaluation_id: string;
+  hypothesis_id: string;
+  validation_score: number;
+  status: EvaluationStatus;
+  strengths: string[];
+  weaknesses: string[];
+  risk_flags: string[];
+  recommended_next_steps: string[];
+}
+
 export interface ResearchReport {
   report_id: string;
   hypothesis_id: string;
@@ -87,6 +157,28 @@ export interface ResearchReport {
   critic_evaluation: string;
   risks_and_limitations: string;
   final_assessment: string;
+  research_question?: string | null;
+  classification_rationale?: string | null;
+  strengths?: string[] | null;
+  weaknesses?: string[] | null;
+  risk_flags?: string[] | null;
+  recommended_next_steps?: string[] | null;
+  validation_score?: number | null;
+  metrics?: PerformanceMetrics | null;
+  plan_snapshot?: Record<string, unknown> | null;
+}
+
+export interface ResearchOpportunity {
+  opportunity_id: string;
+  symbol: string;
+  as_of: string | null;
+  opportunity_score: number;
+  priority: OpportunityPriority;
+  anomaly_ids: string[];
+  signal_highlights: string[];
+  supporting_metrics: Record<string, number>;
+  summary: string;
+  source_anomaly_types: AnomalyType[];
 }
 
 export interface ResearchBrief {
@@ -96,6 +188,12 @@ export interface ResearchBrief {
   counts: ResearchRunCounts;
   promising_hypothesis_ids: string[];
   reports: ResearchReport[];
+  executive_summary?: string;
+  what_the_ai_found?: string[];
+  research_outcomes?: Record<string, unknown[]>;
+  recommended_next_research?: string[];
+  opportunities?: ResearchOpportunity[];
+  funnel?: ResearchRunCounts | null;
 }
 
 export interface AgentActivityEvent {
@@ -117,6 +215,11 @@ export interface ActivityListResponse {
   activities: AgentActivityEvent[];
 }
 
+export interface OpportunityListResponse {
+  research_run_id: string;
+  opportunities: ResearchOpportunity[];
+}
+
 export interface MarketAnomaly {
   anomaly_id: string;
   symbol: string;
@@ -125,6 +228,8 @@ export interface MarketAnomaly {
   description: string;
   supporting_metrics: Record<string, number>;
   as_of: string | null;
+  /** Computed 0–100; fall back to Math.round(severity * 100) if absent. */
+  signal_strength?: number;
 }
 
 export interface SignalCondition {
@@ -132,6 +237,43 @@ export interface SignalCondition {
   operator: string;
   value: number;
   value_high: number | null;
+}
+
+export interface EntryRules {
+  conditions: SignalCondition[];
+  logic: "AND" | "OR";
+  side: "LONG" | "SHORT";
+}
+
+export interface ExitRules {
+  holding_period_days: number;
+  stop_loss_pct: number | null;
+  take_profit_pct: number | null;
+  conditions: SignalCondition[];
+  logic: "AND" | "OR";
+}
+
+export interface WalkForwardConfig {
+  enabled: boolean;
+  train_days: number;
+  test_days: number;
+  step_days: number;
+}
+
+export interface ResearchPlan {
+  plan_id: string;
+  hypothesis_id: string;
+  asset_universe: string[];
+  required_features: string[];
+  entry_rules: EntryRules;
+  exit_rules: ExitRules;
+  holding_period: number;
+  backtest_start: string;
+  backtest_end: string;
+  benchmark: string;
+  transaction_cost_bps: number;
+  walk_forward: WalkForwardConfig;
+  evaluation_metrics: string[];
 }
 
 export interface Hypothesis {
@@ -147,6 +289,35 @@ export interface Hypothesis {
   benchmark: string;
   confidence: number;
   source_anomalies: string[];
+  source_opportunity_id?: string | null;
+  research_question?: string | null;
+}
+
+export interface PipelineStageEvent {
+  stage: string;
+  status: string;
+  agent_name: string;
+  timestamp: string | null;
+  summary: string;
+  reason?: string | null;
+}
+
+export interface HypothesisArtifact {
+  hypothesis: Hypothesis;
+  pipeline_outcome: HypothesisPipelineOutcome | null;
+  pipeline_reason: string | null;
+  pipeline_stages: PipelineStageEvent[];
+  opportunity?: ResearchOpportunity | null;
+  anomalies: MarketAnomaly[];
+  plan?: ResearchPlan | null;
+  backtest_result?: BacktestResult | null;
+  evaluation?: EvaluationResult | null;
+  report_id?: string | null;
+}
+
+export interface HypothesisArtifactListResponse {
+  research_run_id: string;
+  artifacts: HypothesisArtifact[];
 }
 
 export interface HumanReviewResponse {
