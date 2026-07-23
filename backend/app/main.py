@@ -15,8 +15,13 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    logger.info("app_starting", app=get_settings().app_name)
+    settings = get_settings()
+    logger.info("app_starting", app=settings.app_name)
+    from app.scheduler.jobs import start_scheduler, stop_scheduler
+
+    start_scheduler()
     yield
+    stop_scheduler()
     logger.info("app_shutdown")
 
 
@@ -36,7 +41,6 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(api_router, prefix=settings.api_v1_prefix)
-    # Also expose /health at root for convenience
     app.include_router(health_root_router())
     return app
 

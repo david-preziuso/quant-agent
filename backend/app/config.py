@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     max_agent_retries: int = 2
     app_name: str = "AI Quant Research Agent"
     api_v1_prefix: str = "/api/v1"
+    scheduler_enabled: bool = True
+    daily_research_cron_hour: int = 14  # 14:00 UTC ≈ after US market open data settles
+    daily_research_cron_minute: int = 30
 
     @property
     def universe_path(self) -> Path:
