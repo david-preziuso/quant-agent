@@ -276,35 +276,24 @@ async def backtesting_node(state: GraphState, session: AsyncSession) -> GraphSta
     await update_run_state(session, run_id, ResearchRunState.BACKTESTING)
 
     async def work() -> dict[str, Any]:
+        from app.agents.backtesting import BacktestingAgent
+        from app.schemas.domain import ResearchPlan
+
+        agent = BacktestingAgent()
         results = []
-        for plan in state.get("plans") or []:
-            results.append(
-                {
-                    "result_id": str(uuid4()),
-                    "plan_id": plan["plan_id"],
-                    "hypothesis_id": plan["hypothesis_id"],
-                    "config_snapshot": plan,
-                    "metrics": {
-                        "total_return": 0.05,
-                        "cagr": 0.016,
-                        "sharpe": 0.4,
-                        "sortino": 0.55,
-                        "max_drawdown": -0.12,
-                        "win_rate": 0.52,
-                        "n_trades": 24,
-                        "average_trade_return": 0.002,
-                        "volatility": 0.15,
-                        "benchmark_return": 0.04,
-                        "excess_return": 0.01,
-                    },
-                    "trades": [],
-                    "equity_curve": [],
-                }
+        for plan_data in state.get("plans") or []:
+            plan = ResearchPlan.model_validate(plan_data)
+            result = await agent.run(
+                session,
+                plan,
+                research_run_id=run_id,
+                persist=True,
             )
+            results.append(result.model_dump(mode="json"))
         return {
             "backtest_results": results,
             "output_summary": {"strategies_backtested": len(results)},
-            "decision": f"Completed {len(results)} stub backtests",
+            "decision": f"Completed {len(results)} backtests",
         }
 
     result = await _run_with_retries(
