@@ -5,17 +5,20 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.models import ReportRecord
 from app.db.session import AsyncSessionLocal, get_db
 from app.logging_config import get_logger
 from app.schemas.agents import (
     ActivityListResponse,
     CreateResearchRunRequest,
     CreateResearchRunResponse,
+    ResearchBrief,
     ResearchRunDetail,
 )
-from app.schemas.domain import ResearchRunState
+from app.schemas.domain import EvaluationStatus, ResearchReport, ResearchRunState
 from app.services import research_runs as svc
 
 logger = get_logger(__name__)
@@ -90,4 +93,40 @@ async def get_research_run_activity(
     return ActivityListResponse(
         research_run_id=run_id,
         activities=[svc.activity_to_event(a) for a in activities],
+    )
+
+
+@router.get("/{run_id}/brief", response_model=ResearchBrief)
+async def get_research_run_brief(
+    run_id: UUID,
+    db: AsyncSession = Depends(get_db),
+) -> ResearchBrief:
+    run = await svc.get_research_run(db, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Research run not found")
+
+    rows = (
+        await db.execute(
+            select(ReportRecord)
+            .where(ReportRecord.research_run_id == run_id)
+            .order_by(ReportRecord.created_at.desc())
+        )
+    ).scalars().all()
+    reports = [ResearchReport.model_validate(r.payload) for r in rows if r.payload]
+    promising_ids = [
+        r.hypothesis_id for r in reports if r.status == EvaluationStatus.PROMISING
+    ]
+    summary = svc.run_to_summary(run)
+    counts = summary.counts
+    headline = (
+        f"Research run {str(run_id)[:8]}… — {counts.promising} promising, "
+        f"{counts.needs_more_research} need more research, {counts.rejected} rejected"
+    )
+    return ResearchBrief(
+        research_run_id=run_id,
+        state=summary.state,
+        headline=headline,
+        counts=counts,
+        promising_hypothesis_ids=promising_ids,
+        reports=reports,
     )

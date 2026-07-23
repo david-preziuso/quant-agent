@@ -409,38 +409,55 @@ async def reporting_node(state: GraphState, session: AsyncSession) -> GraphState
     await update_run_state(session, run_id, ResearchRunState.REPORTING)
 
     async def work() -> dict[str, Any]:
+        from app.agents.reporting import ReportingAgent
+        from app.schemas.agents import ReportRequest
+        from app.schemas.domain import (
+            BacktestResult,
+            EvaluationResult,
+            Hypothesis,
+            MarketAnomaly,
+            ResearchPlan,
+        )
+
+        agent = ReportingAgent()
+        hyp_by_id = {str(h["hypothesis_id"]): h for h in (state.get("hypotheses") or [])}
+        plan_by_hid = {str(p["hypothesis_id"]): p for p in (state.get("plans") or [])}
+        result_by_hid = {
+            str(r["hypothesis_id"]): r for r in (state.get("backtest_results") or [])
+        }
+        eval_by_id = {str(e["hypothesis_id"]): e for e in (state.get("evaluations") or [])}
+        anomalies = [
+            MarketAnomaly.model_validate(a) for a in (state.get("anomalies") or [])
+        ]
         reports = []
-        hyp_by_id = {h["hypothesis_id"]: h for h in (state.get("hypotheses") or [])}
-        eval_by_id = {e["hypothesis_id"]: e for e in (state.get("evaluations") or [])}
         for hid in state.get("active_hypothesis_ids") or []:
-            h = hyp_by_id.get(hid)
-            ev = eval_by_id.get(hid)
-            if not h or not ev:
+            hid_s = str(hid)
+            h = hyp_by_id.get(hid_s)
+            plan = plan_by_hid.get(hid_s)
+            result = result_by_hid.get(hid_s)
+            ev = eval_by_id.get(hid_s)
+            if not h or not plan or not result or not ev:
                 continue
-            reports.append(
-                {
-                    "report_id": str(uuid4()),
-                    "hypothesis_id": hid,
-                    "research_run_id": state["research_run_id"],
-                    "status": ev["status"],
-                    "title": h["title"],
-                    "why_investigated": "[STUB] Triggered by market monitoring anomaly",
-                    "triggering_anomaly_summary": "[STUB] See linked anomalies",
-                    "experiment_design": "[STUB] See research plan",
-                    "backtest_summary": "[STUB] Placeholder metrics — not investable",
-                    "benchmark_comparison": "[STUB] vs SPY",
-                    "critic_evaluation": f"[STUB] status={ev['status']} score={ev['validation_score']}",
-                    "risks_and_limitations": "Stub pipeline; do not treat as investment advice.",
-                    "final_assessment": (
-                        f"Assessment: {ev['status']}. "
-                        "This is not a guarantee of profitability."
-                    ),
-                }
+            hypothesis = Hypothesis.model_validate(h)
+            source_ids = {str(x) for x in hypothesis.source_anomalies}
+            linked = [a for a in anomalies if str(a.anomaly_id) in source_ids] or anomalies[:3]
+            report = await agent.run(
+                session,
+                ReportRequest(
+                    research_run_id=run_id,
+                    hypothesis=hypothesis,
+                    anomalies=linked,
+                    plan=ResearchPlan.model_validate(plan),
+                    result=BacktestResult.model_validate(result),
+                    evaluation=EvaluationResult.model_validate(ev),
+                ),
+                persist=True,
             )
+            reports.append(report.model_dump(mode="json"))
         return {
             "reports": reports,
             "output_summary": {"reports_generated": len(reports)},
-            "decision": f"Generated {len(reports)} stub reports",
+            "decision": f"Generated {len(reports)} reports",
         }
 
     result = await _run_with_retries(

@@ -67,6 +67,6 @@ pytest
 | 5 — Backtesting Engine | Complete |
 | 6 — Critic Agent | Complete |
 | 7 — Research Memory | Complete |
-| 8 — Reporting | Planned |
+| 8 — Reporting | Complete |
 | 9 — Scheduled cycles | Planned |
 | 10 — Dashboard | Planned |
