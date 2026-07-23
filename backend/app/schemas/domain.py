@@ -98,6 +98,24 @@ class HumanReviewAction(StrEnum):
     REQUEST_MORE_RESEARCH = "REQUEST_MORE_RESEARCH"
 
 
+class RecommendationStatus(StrEnum):
+    PROPOSED = "PROPOSED"
+    APPROVED = "APPROVED"
+    QUEUED = "QUEUED"
+    COMPLETED = "COMPLETED"
+    DISMISSED = "DISMISSED"
+
+
+class OpportunityResearchStatus(StrEnum):
+    NOT_INVESTIGATED = "NOT_INVESTIGATED"
+    RESEARCHING = "RESEARCHING"
+    HYPOTHESIS_REJECTED = "HYPOTHESIS_REJECTED"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    NEEDS_MORE_RESEARCH = "NEEDS_MORE_RESEARCH"
+    PROMISING = "PROMISING"
+    MULTIPLE_RESULTS = "MULTIPLE_RESULTS"
+
+
 class ConditionOperator(StrEnum):
     GT = "GT"
     GTE = "GTE"
@@ -389,3 +407,79 @@ class ResearchRunSummary(BaseModel):
     started_at: datetime | None = None
     completed_at: datetime | None = None
     error: str | None = None
+
+
+class RecommendedResearch(BaseModel):
+    """Structured follow-up experiment proposed after critique."""
+
+    recommendation_id: UUID = Field(default_factory=uuid4)
+    research_run_id: UUID
+    source_hypothesis_id: UUID | None = None
+    source_opportunity_id: UUID | None = None
+    evaluation_id: UUID | None = None
+    title: str
+    research_question: str
+    rationale: str
+    proposed_change: str
+    priority: OpportunityPriority = OpportunityPriority.MEDIUM
+    status: RecommendationStatus = RecommendationStatus.PROPOSED
+    grounded_metrics: dict[str, float] = Field(default_factory=dict)
+    source_classification: EvaluationStatus | None = None
+
+
+class MarketObservation(BaseModel):
+    """Deterministic synthesis of notable market behavior for one opportunity."""
+
+    opportunity_id: UUID
+    symbol: str
+    statement: str
+    research_opportunity_score: int = Field(ge=0, le=100)
+    supporting_metrics: dict[str, float] = Field(default_factory=dict)
+    signal_highlights: list[str] = Field(default_factory=list)
+
+
+class BriefOpportunity(BaseModel):
+    """Research opportunity enriched for the daily brief."""
+
+    opportunity: ResearchOpportunity
+    research_status: OpportunityResearchStatus = OpportunityResearchStatus.NOT_INVESTIGATED
+    hypotheses_generated: int = 0
+    why_interesting: str = ""
+
+
+class ResearchLearning(BaseModel):
+    """Synthesized conclusion from a completed experiment (no pipeline IDs)."""
+
+    symbol: str | None = None
+    hypothesis_title: str
+    classification: EvaluationStatus | None = None
+    statement: str
+    grounded_metrics: dict[str, float] = Field(default_factory=dict)
+
+
+class LearningLoopStep(BaseModel):
+    kind: Literal[
+        "opportunity",
+        "hypothesis",
+        "outcome",
+        "learning",
+        "recommendation",
+    ]
+    title: str
+    detail: str = ""
+    metrics: dict[str, float] = Field(default_factory=dict)
+
+
+class ResearchLearningLoop(BaseModel):
+    opportunity_id: UUID
+    symbol: str
+    research_opportunity_score: int
+    steps: list[LearningLoopStep] = Field(default_factory=list)
+
+
+class WhatHappensNext(BaseModel):
+    proposed_count: int = 0
+    queued_count: int = 0
+    awaiting_results_count: int = 0
+    highest_priority_title: str | None = None
+    summary: str = ""

@@ -9,22 +9,28 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.schemas.domain import (
+    AgentActivityEvent,
     BacktestResult,
+    BriefOpportunity,
     EvaluationResult,
     EvaluationStatus,
     Hypothesis,
     HypothesisArtifact,
+    HumanReviewAction,
     MarketAnomaly,
+    MarketObservation,
     MemoryAction,
+    RecommendedResearch,
+    ResearchLearning,
+    ResearchLearningLoop,
     ResearchOpportunity,
     ResearchPlan,
     ResearchReport,
     ResearchRunCounts,
     ResearchRunState,
-    ResearchTrigger,
     ResearchRunSummary,
-    AgentActivityEvent,
-    HumanReviewAction,
+    ResearchTrigger,
+    WhatHappensNext,
 )
 
 
@@ -155,8 +161,15 @@ class ResearchBrief(BaseModel):
     reports: list[ResearchReport] = Field(default_factory=list)
     executive_summary: str = ""
     what_the_ai_found: list[str] = Field(default_factory=list)
+    market_observations: list[MarketObservation] = Field(default_factory=list)
+    what_the_ai_learned: list[ResearchLearning] = Field(default_factory=list)
+    duplicate_research_note: str | None = None
     research_outcomes: dict[str, list[Any]] = Field(default_factory=dict)
     recommended_next_research: list[str] = Field(default_factory=list)
+    recommendations: list[RecommendedResearch] = Field(default_factory=list)
+    brief_opportunities: list[BriefOpportunity] = Field(default_factory=list)
+    learning_loops: list[ResearchLearningLoop] = Field(default_factory=list)
+    what_happens_next: WhatHappensNext | None = None
     opportunities: list[ResearchOpportunity] = Field(default_factory=list)
     funnel: ResearchRunCounts | None = None
 
