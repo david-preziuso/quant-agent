@@ -16,4 +16,5 @@ node_modules/
 postgres_data/
 .idea/
 .vscode/
-exports/
+/exports/
+backend/exports/
