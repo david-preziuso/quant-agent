@@ -1,9 +1,14 @@
 import Link from "next/link";
-import { BriefSummary } from "@/components/BriefSummary";
+import { LearningLoop } from "@/components/LearningLoop";
+import { MarketObservations } from "@/components/MarketObservations";
 import { OpportunityCard } from "@/components/OpportunityCard";
+import { RecommendedNextResearch } from "@/components/RecommendedNextResearch";
 import { RunList } from "@/components/RunList";
+import { RunSummary } from "@/components/RunSummary";
 import { SchedulerStatusBadge } from "@/components/SchedulerStatusBadge";
 import { TriggerResearchButton } from "@/components/TriggerResearchButton";
+import { WhatHappensNextSection } from "@/components/WhatHappensNextSection";
+import { WhatTheAiLearned } from "@/components/WhatTheAiLearned";
 import { api } from "@/lib/api";
 import { normalizeCounts } from "@/lib/counts";
 import { badgeClass, formatDateTime, shortId, statusTone } from "@/lib/format";
@@ -41,8 +46,13 @@ async function loadHomeData(): Promise<{
           reports: [],
           executive_summary: "",
           what_the_ai_found: [],
+          market_observations: [],
+          what_the_ai_learned: [],
           research_outcomes: {},
           recommended_next_research: [],
+          recommendations: [],
+          brief_opportunities: [],
+          learning_loops: [],
           opportunities: [],
         },
         error: null,
@@ -65,6 +75,7 @@ function outcomeLabel(key: string): string {
     case "promising":
       return "Promising";
     case "needs_more_research":
+    case "needs_more":
       return "Needs More Research";
     case "rejected":
       return "Rejected";
@@ -97,6 +108,7 @@ function outcomeEntries(
   const preferred = [
     "promising",
     "needs_more_research",
+    "needs_more",
     "rejected",
     "insufficient_evidence",
     "invalid_hypotheses",
@@ -118,11 +130,29 @@ function outcomeEntries(
 
 export default async function HomePage() {
   const { runs, brief, error } = await loadHomeData();
-  const opportunities = brief?.opportunities ?? [];
-  const findings = brief?.what_the_ai_found ?? [];
-  const nextResearch = brief?.recommended_next_research ?? [];
+  const observations = brief?.market_observations?.length
+    ? brief.market_observations
+    : (brief?.what_the_ai_found ?? []).map((statement, i) => ({
+        opportunity_id: `legacy-${i}`,
+        symbol: "",
+        statement,
+        research_opportunity_score: 0,
+        supporting_metrics: {},
+        signal_highlights: [],
+      }));
+  const learnings = brief?.what_the_ai_learned ?? [];
+  const recommendations = brief?.recommendations ?? [];
+  const briefOpps = brief?.brief_opportunities?.length
+    ? brief.brief_opportunities
+    : (brief?.opportunities ?? []).map((opportunity) => ({
+        opportunity,
+        research_status: "NOT_INVESTIGATED" as const,
+        hypotheses_generated: 0,
+        why_interesting: opportunity.summary,
+      }));
   const outcomes = outcomeEntries(brief?.research_outcomes);
-  const stopped = brief?.research_outcomes?.stopped_before_backtest ?? [];
+  const learningLoops = brief?.learning_loops ?? [];
+  const whatNext = brief?.what_happens_next;
 
   return (
     <div className="space-y-12">
@@ -133,7 +163,8 @@ export default async function HomePage() {
               AI Research Brief
             </h1>
             <p className="max-w-xl text-sm leading-relaxed text-ink-400">
-              Latest cycle summary from the multi-agent research pipeline.
+              What the system observed, tested, learned, and proposes to investigate
+              next.
             </p>
             <SchedulerStatusBadge />
           </div>
@@ -167,36 +198,43 @@ export default async function HomePage() {
               </Link>
             </div>
 
-            <BriefSummary
-              runId={brief.research_run_id}
-              counts={brief.counts}
-              headline={brief.headline}
-            />
-
-            {findings.length > 0 ? (
-              <section className="space-y-3">
+            {/* 1. Executive research summary */}
+            {brief.executive_summary || brief.headline ? (
+              <section className="space-y-2">
                 <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
-                  Today&apos;s Market Observations
+                  Executive Research Summary
                 </h2>
-                <ul className="space-y-2">
-                  {findings.map((item) => (
-                    <li
-                      key={item}
-                      className="text-sm leading-relaxed text-ink-300 before:mr-2 before:text-accent before:content-['›']"
-                    >
-                      {item}
-                    </li>
-                  ))}
-                </ul>
+                <p className="max-w-3xl text-base leading-relaxed text-ink-100">
+                  {brief.executive_summary || brief.headline}
+                </p>
               </section>
             ) : null}
 
-            {opportunities.length > 0 ? (
+            {/* 2. What the AI Learned */}
+            <WhatTheAiLearned
+              learnings={learnings}
+              duplicateNote={brief.duplicate_research_note}
+              executiveSummary={
+                learnings.length === 0 ? brief.executive_summary : undefined
+              }
+            />
+
+            {/* 3. Recommended Next Research */}
+            <RecommendedNextResearch recommendations={recommendations} />
+
+            {/* 4. Top Research Opportunities */}
+            {briefOpps.length > 0 ? (
               <section className="space-y-3 border-t border-ink-800 pt-6">
                 <div className="flex items-baseline justify-between gap-4">
-                  <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
-                    Top Research Opportunities
-                  </h2>
+                  <div>
+                    <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+                      Top Research Opportunities
+                    </h2>
+                    <p className="mt-1 max-w-2xl text-xs text-ink-500">
+                      Research Opportunity Score measures unusual, information-rich
+                      conditions — not expected return or strategy success probability.
+                    </p>
+                  </div>
                   <Link
                     href={`/runs/${brief.research_run_id}?tab=opportunities`}
                     className="text-xs text-accent hover:underline"
@@ -205,10 +243,11 @@ export default async function HomePage() {
                   </Link>
                 </div>
                 <div>
-                  {opportunities.slice(0, 3).map((o) => (
+                  {briefOpps.slice(0, 3).map((b) => (
                     <OpportunityCard
-                      key={o.opportunity_id}
-                      opportunity={o}
+                      key={b.opportunity.opportunity_id}
+                      opportunity={b.opportunity}
+                      brief={b}
                       compact
                     />
                   ))}
@@ -216,89 +255,62 @@ export default async function HomePage() {
               </section>
             ) : null}
 
-            {outcomes.length > 0 ? (
-              <section className="space-y-4 border-t border-ink-800 pt-6">
-                <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
-                  Research Outcomes
-                </h2>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {outcomes
-                    .filter(({ key }) => key !== "stopped_before_backtest")
-                    .map(({ key, items }) => (
-                      <div key={key} className="space-y-2">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`inline-flex rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide ${badgeClass(statusTone(key as EvaluationStatus))}`}
-                          >
-                            {outcomeLabel(key)}
-                          </span>
-                          <span className="font-mono text-xs text-ink-500">
-                            {items.length}
-                          </span>
-                        </div>
-                        <ul className="space-y-1 text-xs text-ink-400">
-                          {items.slice(0, 4).map((item, i) => (
-                            <li key={i} className="truncate">
-                              {itemTitle(item)}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ))}
-                </div>
-                {Array.isArray(stopped) && stopped.length > 0 ? (
-                  <div className="space-y-2 border-t border-ink-800/60 pt-4">
-                    <h3 className="text-xs uppercase tracking-wider text-ink-500">
-                      Stopped before backtesting
-                    </h3>
-                    <ul className="space-y-1.5">
-                      {stopped.slice(0, 8).map((item, i) => (
-                        <li
-                          key={i}
-                          className="text-sm leading-relaxed text-ink-400 before:mr-2 before:text-ink-600 before:content-['›']"
-                        >
-                          {itemTitle(item)}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-              </section>
+            {/* Market observations */}
+            {observations.length > 0 ? (
+              <div className="border-t border-ink-800 pt-6">
+                <MarketObservations
+                  observations={observations}
+                  runId={brief.research_run_id}
+                />
+              </div>
             ) : null}
 
-            {(brief.executive_summary || outcomes.length > 0) && (
-              <section className="space-y-3 border-t border-ink-800 pt-6">
-                <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
-                  What the AI Learned
-                </h2>
-                {brief.executive_summary ? (
-                  <p className="max-w-3xl text-sm leading-relaxed text-ink-200">
-                    {brief.executive_summary}
-                  </p>
-                ) : null}
-                {!brief.executive_summary && brief.headline ? (
-                  <p className="max-w-3xl text-sm leading-relaxed text-ink-300">
-                    {brief.headline}
-                  </p>
-                ) : null}
-              </section>
-            )}
+            {/* Learning loop visualization */}
+            <LearningLoop loops={learningLoops} />
 
-            {nextResearch.length > 0 ? (
-              <section className="space-y-3 border-t border-ink-800 pt-6">
-                <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
-                  Recommended Next Research
-                </h2>
-                <ul className="space-y-2">
-                  {nextResearch.map((item) => (
-                    <li
-                      key={item}
-                      className="text-sm leading-relaxed text-ink-300 before:mr-2 before:text-accent before:content-['›']"
-                    >
-                      {item}
-                    </li>
+            {/* What happens next */}
+            {whatNext ? <WhatHappensNextSection next={whatNext} /> : null}
+
+            {/* 5. Run Summary (operational) */}
+            <RunSummary runId={brief.research_run_id} counts={brief.counts} />
+
+            {/* 6. Detailed pipeline outcomes (drill-down) */}
+            {outcomes.length > 0 ? (
+              <section className="space-y-4 border-t border-ink-800 pt-6">
+                <div className="flex items-baseline justify-between gap-4">
+                  <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+                    Detailed Pipeline Outcomes
+                  </h2>
+                  <Link
+                    href={`/runs/${brief.research_run_id}`}
+                    className="text-xs text-accent hover:underline"
+                  >
+                    Open run
+                  </Link>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {outcomes.map(({ key, items }) => (
+                    <div key={key} className="space-y-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`inline-flex rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide ${badgeClass(statusTone(key as EvaluationStatus))}`}
+                        >
+                          {outcomeLabel(key)}
+                        </span>
+                        <span className="font-mono text-xs text-ink-500">
+                          {items.length}
+                        </span>
+                      </div>
+                      <ul className="space-y-1 text-xs text-ink-400">
+                        {items.slice(0, 4).map((item, i) => (
+                          <li key={i} className="truncate">
+                            {itemTitle(item)}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   ))}
-                </ul>
+                </div>
               </section>
             ) : null}
 

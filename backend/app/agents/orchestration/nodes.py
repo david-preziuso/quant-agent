@@ -801,6 +801,17 @@ async def complete_node(state: GraphState, session: AsyncSession) -> GraphState:
         research_run_id=str(run_id),
         counts=state.get("counts"),
     )
+    # Post-run: persist structured follow-up recommendations (never auto-execute)
+    try:
+        from app.services.brief import assemble_research_brief
+
+        await assemble_research_brief(session, run_id, persist_recommendations=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception(
+            "brief_recommendations_after_complete_failed",
+            research_run_id=str(run_id),
+            error=str(exc),
+        )
     # Post-run CSV export — never fail the research run
     try:
         from app.services.exports.csv_exporter import export_research_run_csv

@@ -186,6 +186,84 @@ export interface ResearchOpportunity {
   source_anomaly_types: AnomalyType[];
 }
 
+export type OpportunityResearchStatus =
+  | "NOT_INVESTIGATED"
+  | "RESEARCHING"
+  | "HYPOTHESIS_REJECTED"
+  | "INSUFFICIENT_EVIDENCE"
+  | "NEEDS_MORE_RESEARCH"
+  | "PROMISING"
+  | "MULTIPLE_RESULTS";
+
+export type RecommendationStatus =
+  | "PROPOSED"
+  | "APPROVED"
+  | "QUEUED"
+  | "COMPLETED"
+  | "DISMISSED";
+
+export interface MarketObservation {
+  opportunity_id: string;
+  symbol: string;
+  statement: string;
+  research_opportunity_score: number;
+  supporting_metrics: Record<string, number>;
+  signal_highlights: string[];
+}
+
+export interface BriefOpportunity {
+  opportunity: ResearchOpportunity;
+  research_status: OpportunityResearchStatus;
+  hypotheses_generated: number;
+  why_interesting: string;
+}
+
+export interface ResearchLearning {
+  symbol: string | null;
+  hypothesis_title: string;
+  classification: EvaluationStatus | null;
+  statement: string;
+  grounded_metrics: Record<string, number>;
+}
+
+export interface RecommendedResearch {
+  recommendation_id: string;
+  research_run_id: string;
+  source_hypothesis_id: string | null;
+  source_opportunity_id: string | null;
+  evaluation_id?: string | null;
+  title: string;
+  research_question: string;
+  rationale: string;
+  proposed_change: string;
+  priority: OpportunityPriority;
+  status: RecommendationStatus;
+  grounded_metrics: Record<string, number>;
+  source_classification: EvaluationStatus | null;
+}
+
+export interface LearningLoopStep {
+  kind: "opportunity" | "hypothesis" | "outcome" | "learning" | "recommendation";
+  title: string;
+  detail?: string;
+  metrics?: Record<string, number>;
+}
+
+export interface ResearchLearningLoop {
+  opportunity_id: string;
+  symbol: string;
+  research_opportunity_score: number;
+  steps: LearningLoopStep[];
+}
+
+export interface WhatHappensNext {
+  proposed_count: number;
+  queued_count: number;
+  awaiting_results_count: number;
+  highest_priority_title: string | null;
+  summary: string;
+}
+
 export interface ResearchBrief {
   research_run_id: string;
   state: ResearchRunState;
@@ -195,8 +273,15 @@ export interface ResearchBrief {
   reports: ResearchReport[];
   executive_summary?: string;
   what_the_ai_found?: string[];
+  market_observations?: MarketObservation[];
+  what_the_ai_learned?: ResearchLearning[];
+  duplicate_research_note?: string | null;
   research_outcomes?: Record<string, unknown[]>;
   recommended_next_research?: string[];
+  recommendations?: RecommendedResearch[];
+  brief_opportunities?: BriefOpportunity[];
+  learning_loops?: ResearchLearningLoop[];
+  what_happens_next?: WhatHappensNext | null;
   opportunities?: ResearchOpportunity[];
   funnel?: ResearchRunCounts | null;
 }

@@ -1,0 +1,367 @@
+"""Assemble the daily Research Brief from persisted Quant Lab data."""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import (
+    BacktestResultRecord,
+    EvaluationRecord,
+    HypothesisRecord,
+    ReportRecord,
+    ResearchOpportunityRecord,
+    ResearchRun,
+)
+from app.schemas.agents import ResearchBrief
+from app.schemas.domain import (
+    EvaluationStatus,
+    Hypothesis,
+    HypothesisPipelineOutcome,
+    PerformanceMetrics,
+    RecommendationStatus,
+    ResearchOpportunity,
+    ResearchReport,
+    ResearchRunCounts,
+    WhatHappensNext,
+)
+from app.services.brief.learnings import duplicate_note, synthesize_learnings
+from app.services.brief.learning_loops import build_learning_loops
+from app.services.brief.observations import synthesize_market_observations
+from app.services.brief.opportunity_status import build_brief_opportunities
+from app.services.brief.recommendations import (
+    build_recommendation_from_experiment,
+    generate_and_persist_recommendations,
+    load_recommendations,
+)
+from app.services import research_runs as svc
+
+
+def _build_outcomes(
+    hyp_rows: list[HypothesisRecord],
+) -> dict[str, list[dict]]:
+    outcomes: dict[str, list[dict]] = {
+        "promising": [],
+        "needs_more_research": [],
+        "rejected": [],
+        "insufficient_evidence": [],
+        "invalid_hypotheses": [],
+        "stopped_before_backtest": [],
+    }
+    stopped = {
+        HypothesisPipelineOutcome.SKIPPED_DUPLICATE.value,
+        HypothesisPipelineOutcome.REJECTED_BEFORE_BACKTESTING.value,
+        HypothesisPipelineOutcome.RESEARCH_PLANNING_FAILED.value,
+        HypothesisPipelineOutcome.INSUFFICIENT_DATA.value,
+        HypothesisPipelineOutcome.BACKTEST_FAILED.value,
+    }
+    for h in hyp_rows:
+        entry = {
+            "hypothesis_id": str(h.id),
+            "title": h.title,
+            "pipeline_outcome": h.pipeline_outcome,
+            "pipeline_reason": h.pipeline_reason,
+        }
+        outcome = h.pipeline_outcome or h.status
+        if outcome == HypothesisPipelineOutcome.PROMISING.value:
+            outcomes["promising"].append(entry)
+        elif outcome == HypothesisPipelineOutcome.NEEDS_MORE_RESEARCH.value:
+            outcomes["needs_more_research"].append(entry)
+        elif outcome == HypothesisPipelineOutcome.REJECTED.value:
+            outcomes["rejected"].append(entry)
+        elif outcome == HypothesisPipelineOutcome.INSUFFICIENT_EVIDENCE.value:
+            outcomes["insufficient_evidence"].append(entry)
+        elif outcome == HypothesisPipelineOutcome.INVALID_HYPOTHESIS.value:
+            outcomes["invalid_hypotheses"].append(entry)
+        elif outcome in stopped:
+            outcomes["stopped_before_backtest"].append(entry)
+    return outcomes
+
+
+def _what_happens_next(recommendations: list) -> WhatHappensNext:
+    proposed = [r for r in recommendations if r.status == RecommendationStatus.PROPOSED]
+    queued = [r for r in recommendations if r.status == RecommendationStatus.QUEUED]
+    awaiting = [
+        r
+        for r in recommendations
+        if r.status in {RecommendationStatus.QUEUED, RecommendationStatus.APPROVED}
+    ]
+    priority_order = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+    top = None
+    if proposed:
+        top = sorted(
+            proposed,
+            key=lambda r: (priority_order.get(r.priority.value, 9), r.title),
+        )[0]
+
+    summary = (
+        f"{len(proposed)} follow-up experiment{'s' if len(proposed) != 1 else ''} proposed · "
+        f"{len(queued)} currently queued · "
+        f"{len(awaiting)} awaiting results"
+    )
+    if top:
+        summary += f". Highest-priority proposed experiment: “{top.research_question}”"
+    else:
+        summary += ". No follow-up experiments are queued for automatic execution."
+
+    return WhatHappensNext(
+        proposed_count=len(proposed),
+        queued_count=len(queued),
+        awaiting_results_count=len(awaiting),
+        highest_priority_title=top.research_question if top else None,
+        summary=summary,
+    )
+
+
+def _executive_from_learnings(
+    learnings: list,
+    observations: list,
+    duplicate: str | None,
+) -> str:
+    """Insight-first headline prose — no pipeline counts or UUIDs."""
+    parts: list[str] = []
+    if observations:
+        parts.append(observations[0].statement)
+    if learnings:
+        # Prefer a concrete experiment learning over cross-pattern notes
+        primary = next(
+            (L for L in learnings if L.hypothesis_title != "Cross-experiment pattern"),
+            learnings[0],
+        )
+        parts.append(primary.statement)
+    if duplicate:
+        parts.append(duplicate)
+    if not parts:
+        return (
+            "This research cycle did not produce completed experiments with "
+            "empirical conclusions yet."
+        )
+    return " ".join(parts)
+
+
+async def assemble_research_brief(
+    session: AsyncSession,
+    run_id: UUID,
+    *,
+    persist_recommendations: bool = True,
+) -> ResearchBrief:
+    run = await session.get(ResearchRun, run_id)
+    if run is None:
+        raise ValueError("Research run not found")
+
+    summary = svc.run_to_summary(run)
+    counts = summary.counts
+
+    report_rows = (
+        await session.execute(
+            select(ReportRecord)
+            .where(ReportRecord.research_run_id == run_id)
+            .order_by(ReportRecord.created_at.desc())
+        )
+    ).scalars().all()
+    reports = [ResearchReport.model_validate(r.payload) for r in report_rows if r.payload]
+    reports_by_hid = {str(r.hypothesis_id): r for r in reports}
+    promising_ids = [
+        r.hypothesis_id for r in reports if r.status == EvaluationStatus.PROMISING
+    ]
+
+    opp_rows = (
+        await session.execute(
+            select(ResearchOpportunityRecord)
+            .where(ResearchOpportunityRecord.research_run_id == run_id)
+            .order_by(ResearchOpportunityRecord.opportunity_score.desc())
+        )
+    ).scalars().all()
+    opportunities = [
+        ResearchOpportunity.model_validate(r.payload) for r in opp_rows if r.payload
+    ]
+
+    hyp_rows = (
+        await session.execute(
+            select(HypothesisRecord).where(HypothesisRecord.research_run_id == run_id)
+        )
+    ).scalars().all()
+
+    hypotheses: list[Hypothesis] = []
+    hyp_outcomes: dict[str, str | None] = {}
+    hyp_by_opportunity: dict[str, list[tuple[UUID, str | None]]] = {}
+    for row in hyp_rows:
+        hyp_outcomes[str(row.id)] = row.pipeline_outcome
+        if row.payload:
+            try:
+                h = Hypothesis.model_validate(row.payload)
+            except Exception:  # noqa: BLE001
+                continue
+            hypotheses.append(h)
+            oid = row.opportunity_id or h.source_opportunity_id
+            if oid is not None:
+                hyp_by_opportunity.setdefault(str(oid), []).append(
+                    (row.id, row.pipeline_outcome)
+                )
+
+    outcomes = _build_outcomes(hyp_rows)
+
+    # Metrics for grounding
+    metrics_by_hid: dict[str, PerformanceMetrics | None] = {}
+    if hyp_rows:
+        bt_rows = (
+            await session.execute(
+                select(BacktestResultRecord).where(
+                    BacktestResultRecord.hypothesis_id.in_([h.id for h in hyp_rows])
+                )
+            )
+        ).scalars().all()
+        for bt in bt_rows:
+            try:
+                metrics_by_hid[str(bt.hypothesis_id)] = PerformanceMetrics.model_validate(
+                    bt.metrics
+                )
+            except Exception:  # noqa: BLE001
+                metrics_by_hid[str(bt.hypothesis_id)] = None
+
+    observations = synthesize_market_observations(opportunities, limit=5)
+    learnings = synthesize_learnings(
+        hypotheses=hypotheses,
+        reports_by_hid=reports_by_hid,
+        hyp_outcomes=hyp_outcomes,
+        metrics_by_hid=metrics_by_hid,
+    )
+    actual_dups = sum(
+        1
+        for h in hyp_rows
+        if h.pipeline_outcome == HypothesisPipelineOutcome.SKIPPED_DUPLICATE.value
+    )
+    dup_note = duplicate_note(actual_dups)
+
+    brief_opportunities = build_brief_opportunities(
+        opportunities,
+        hyp_by_opportunity=hyp_by_opportunity,
+    )
+
+    # Recommendations: load or generate from completed experiments
+    recommendations = await load_recommendations(session, run_id)
+    if not recommendations and persist_recommendations:
+        eval_rows = (
+            await session.execute(
+                select(EvaluationRecord).where(
+                    EvaluationRecord.hypothesis_id.in_([h.id for h in hyp_rows])
+                )
+            )
+        ).scalars().all() if hyp_rows else []
+        eval_by_hid = {str(e.hypothesis_id): e for e in eval_rows}
+        opp_score_by_id = {str(o.opportunity_id): o.opportunity_score for o in opportunities}
+
+        generated = []
+        for h in hypotheses:
+            hid = str(h.hypothesis_id)
+            outcome = hyp_outcomes.get(hid)
+            report = reports_by_hid.get(hid)
+            if outcome not in {
+                HypothesisPipelineOutcome.PROMISING.value,
+                HypothesisPipelineOutcome.NEEDS_MORE_RESEARCH.value,
+                HypothesisPipelineOutcome.REJECTED.value,
+                HypothesisPipelineOutcome.INSUFFICIENT_EVIDENCE.value,
+            } and report is None:
+                continue
+            if outcome == HypothesisPipelineOutcome.SKIPPED_DUPLICATE.value:
+                continue
+            ev = eval_by_hid.get(hid)
+            payload = ev.payload if ev else {}
+            critic_steps = list(
+                (report.recommended_next_steps if report else None)
+                or payload.get("recommended_next_steps")
+                or []
+            )
+            risk_flags = list(
+                (report.risk_flags if report else None) or payload.get("risk_flags") or []
+            )
+            classification = report.status if report else None
+            if classification is None and outcome:
+                try:
+                    classification = EvaluationStatus(outcome)
+                except ValueError:
+                    classification = None
+            metrics: dict[str, float] = {}
+            m = metrics_by_hid.get(hid)
+            if m:
+                metrics = {
+                    "sharpe": float(m.sharpe),
+                    "max_drawdown": float(m.max_drawdown),
+                    "excess_return": float(m.excess_return),
+                    "n_trades": float(m.n_trades),
+                    "total_return": float(m.total_return),
+                }
+            oid = h.source_opportunity_id
+            generated.append(
+                build_recommendation_from_experiment(
+                    research_run_id=run_id,
+                    hypothesis=h,
+                    report=report,
+                    evaluation_id=ev.id if ev else None,
+                    critic_steps=critic_steps,
+                    risk_flags=risk_flags,
+                    classification=classification,
+                    metrics=metrics,
+                    opportunity_score=opp_score_by_id.get(str(oid)) if oid else None,
+                )
+            )
+        if generated:
+            recommendations = await generate_and_persist_recommendations(
+                session,
+                research_run_id=run_id,
+                items=generated,
+            )
+
+    learning_loops = build_learning_loops(
+        brief_opportunities=brief_opportunities,
+        hypotheses=hypotheses,
+        reports_by_hid=reports_by_hid,
+        hyp_outcomes=hyp_outcomes,
+        recommendations=recommendations,
+    )
+
+    next_strings = [r.research_question for r in recommendations]
+    what_next = _what_happens_next(recommendations)
+    executive = _executive_from_learnings(learnings, observations, dup_note)
+
+    completed = sum(
+        1
+        for o in hyp_outcomes.values()
+        if o
+        in {
+            HypothesisPipelineOutcome.PROMISING.value,
+            HypothesisPipelineOutcome.NEEDS_MORE_RESEARCH.value,
+            HypothesisPipelineOutcome.REJECTED.value,
+            HypothesisPipelineOutcome.INSUFFICIENT_EVIDENCE.value,
+        }
+    )
+    headline = (
+        f"{len(observations)} notable market observation"
+        f"{'s' if len(observations) != 1 else ''} · "
+        f"{completed} completed experiment{'s' if completed != 1 else ''} · "
+        f"{len(recommendations)} follow-up{'s' if len(recommendations) != 1 else ''} proposed"
+    )
+
+    return ResearchBrief(
+        research_run_id=run_id,
+        state=summary.state,
+        headline=headline,
+        counts=counts if isinstance(counts, ResearchRunCounts) else ResearchRunCounts.model_validate(counts),
+        promising_hypothesis_ids=promising_ids,
+        reports=reports,
+        executive_summary=executive,
+        what_the_ai_found=[o.statement for o in observations],
+        market_observations=observations,
+        what_the_ai_learned=learnings,
+        duplicate_research_note=dup_note,
+        research_outcomes=outcomes,
+        recommended_next_research=next_strings,
+        recommendations=recommendations,
+        brief_opportunities=brief_opportunities,
+        learning_loops=learning_loops,
+        what_happens_next=what_next,
+        opportunities=opportunities,
+        funnel=counts if isinstance(counts, ResearchRunCounts) else ResearchRunCounts.model_validate(counts),
+    )

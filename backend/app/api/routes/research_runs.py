@@ -10,13 +10,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import (
-    EvaluationRecord,
-    HypothesisRecord,
-    ReportRecord,
-    ResearchExport,
-    ResearchOpportunityRecord,
-)
+from app.db.models import ResearchExport
 from app.db.session import AsyncSessionLocal, get_db
 from app.logging_config import get_logger
 from app.schemas.agents import (
@@ -26,13 +20,7 @@ from app.schemas.agents import (
     ResearchBrief,
     ResearchRunDetail,
 )
-from app.schemas.domain import (
-    EvaluationStatus,
-    HypothesisPipelineOutcome,
-    ResearchOpportunity,
-    ResearchReport,
-    ResearchRunState,
-)
+from app.schemas.domain import ResearchRunState
 from app.services import research_runs as svc
 from app.services.exports.csv_exporter import export_research_run_csv
 
@@ -176,141 +164,11 @@ async def get_research_run_brief(
     if run is None:
         raise HTTPException(status_code=404, detail="Research run not found")
 
-    rows = (
-        await db.execute(
-            select(ReportRecord)
-            .where(ReportRecord.research_run_id == run_id)
-            .order_by(ReportRecord.created_at.desc())
-        )
-    ).scalars().all()
-    reports = [ResearchReport.model_validate(r.payload) for r in rows if r.payload]
-    promising_ids = [
-        r.hypothesis_id for r in reports if r.status == EvaluationStatus.PROMISING
-    ]
-    summary = svc.run_to_summary(run)
-    counts = summary.counts
-    headline = (
-        f"Research run {str(run_id)[:8]}… — {counts.promising} promising, "
-        f"{counts.needs_more_research} need more research, {counts.rejected} rejected, "
-        f"{counts.insufficient_evidence} insufficient evidence"
-    )
+    from app.services.brief import assemble_research_brief
 
-    opp_rows = (
-        await db.execute(
-            select(ResearchOpportunityRecord)
-            .where(ResearchOpportunityRecord.research_run_id == run_id)
-            .order_by(ResearchOpportunityRecord.opportunity_score.desc())
-        )
-    ).scalars().all()
-    opportunities = [
-        ResearchOpportunity.model_validate(r.payload) for r in opp_rows if r.payload
-    ]
-
-    what_found = [o.summary for o in opportunities[:5]]
-    if not what_found and reports:
-        what_found = [r.triggering_anomaly_summary for r in reports[:3]]
-
-    hyp_rows = (
-        await db.execute(
-            select(HypothesisRecord).where(HypothesisRecord.research_run_id == run_id)
-        )
-    ).scalars().all()
-
-    outcomes: dict[str, list] = {
-        "promising": [],
-        "needs_more": [],
-        "rejected": [],
-        "insufficient_evidence": [],
-        "invalid_hypotheses": [],
-        "stopped_before_backtest": [],
-    }
-    stopped = {
-        HypothesisPipelineOutcome.SKIPPED_DUPLICATE.value,
-        HypothesisPipelineOutcome.REJECTED_BEFORE_BACKTESTING.value,
-        HypothesisPipelineOutcome.RESEARCH_PLANNING_FAILED.value,
-        HypothesisPipelineOutcome.INSUFFICIENT_DATA.value,
-        HypothesisPipelineOutcome.BACKTEST_FAILED.value,
-    }
-    for h in hyp_rows:
-        entry = {
-            "hypothesis_id": str(h.id),
-            "title": h.title,
-            "pipeline_outcome": h.pipeline_outcome,
-            "pipeline_reason": h.pipeline_reason,
-        }
-        outcome = h.pipeline_outcome or h.status
-        if outcome == HypothesisPipelineOutcome.PROMISING.value:
-            outcomes["promising"].append(entry)
-        elif outcome == HypothesisPipelineOutcome.NEEDS_MORE_RESEARCH.value:
-            outcomes["needs_more"].append(entry)
-        elif outcome == HypothesisPipelineOutcome.REJECTED.value:
-            outcomes["rejected"].append(entry)
-        elif outcome == HypothesisPipelineOutcome.INSUFFICIENT_EVIDENCE.value:
-            outcomes["insufficient_evidence"].append(entry)
-        elif outcome == HypothesisPipelineOutcome.INVALID_HYPOTHESIS.value:
-            outcomes["invalid_hypotheses"].append(entry)
-        elif outcome in stopped:
-            outcomes["stopped_before_backtest"].append(entry)
-
-    next_steps: list[str] = []
-    seen_steps: set[str] = set()
-    for report in reports:
-        for step in report.recommended_next_steps or []:
-            if step not in seen_steps:
-                seen_steps.add(step)
-                next_steps.append(step)
-    if not next_steps and hyp_rows:
-        eval_rows = (
-            await db.execute(
-                select(EvaluationRecord).where(
-                    EvaluationRecord.hypothesis_id.in_([h.id for h in hyp_rows])
-                )
-            )
-        ).scalars().all()
-        for ev in eval_rows:
-            payload = ev.payload or {}
-            for step in payload.get("recommended_next_steps") or []:
-                if step not in seen_steps:
-                    seen_steps.add(step)
-                    next_steps.append(step)
-
-    investigated = [h.title for h in hyp_rows[:8]]
-    stopped_why = [
-        f"{e['title']}: {e.get('pipeline_reason') or e.get('pipeline_outcome')}"
-        for key in (
-            "invalid_hypotheses",
-            "stopped_before_backtest",
-            "rejected",
-            "insufficient_evidence",
-        )
-        for e in outcomes.get(key, [])[:3]
-    ]
-
-    executive = (
-        f"TODAY'S MARKET OBSERVATIONS: Analyzed {counts.assets_analyzed} assets; "
-        f"detected {counts.anomalies_detected} anomalies forming "
-        f"{counts.opportunities_identified} opportunities. "
-        f"TOP RESEARCH OPPORTUNITIES: generated {counts.hypotheses_generated} hypotheses, "
-        f"advanced {counts.hypotheses_advanced_to_backtesting} to backtesting. "
-        f"RESEARCH OUTCOMES: {counts.promising} promising, "
-        f"{counts.needs_more_research} need more research, {counts.rejected} rejected, "
-        f"{counts.insufficient_evidence} insufficient evidence, "
-        f"{counts.invalid_hypotheses} invalid, {counts.duplicates_skipped} duplicates skipped. "
-        f"Investigated: {'; '.join(investigated) if investigated else 'none'}. "
-        f"Stopped because: {'; '.join(stopped_why[:4]) if stopped_why else 'n/a'}."
-    )
-
-    return ResearchBrief(
-        research_run_id=run_id,
-        state=summary.state,
-        headline=headline,
-        counts=counts,
-        promising_hypothesis_ids=promising_ids,
-        reports=reports,
-        executive_summary=executive,
-        what_the_ai_found=what_found,
-        research_outcomes=outcomes,
-        recommended_next_research=next_steps,
-        opportunities=opportunities,
-        funnel=counts,
-    )
+    try:
+        brief = await assemble_research_brief(db, run_id, persist_recommendations=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    await db.commit()
+    return brief

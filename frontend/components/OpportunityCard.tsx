@@ -1,13 +1,25 @@
 import Link from "next/link";
-import type { ResearchOpportunity } from "@/lib/types";
+import type { BriefOpportunity, ResearchOpportunity } from "@/lib/types";
 import { anomalyTypeLabel, badgeClass, priorityTone } from "@/lib/format";
+
+export const RESEARCH_OPPORTUNITY_SCORE_HELP =
+  "Research Opportunity Score measures how unusual and information-rich the observed market conditions are. It determines research priority and does not represent expected return, investment quality, or probability of a successful strategy.";
+
+function researchStatusLabel(status: string): string {
+  return status.replace(/_/g, " ");
+}
 
 interface OpportunityCardProps {
   opportunity: ResearchOpportunity;
   compact?: boolean;
+  brief?: BriefOpportunity;
 }
 
-export function OpportunityCard({ opportunity, compact = false }: OpportunityCardProps) {
+export function OpportunityCard({
+  opportunity,
+  compact = false,
+  brief,
+}: OpportunityCardProps) {
   return (
     <article className="border-b border-ink-700 py-4 last:border-b-0">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -20,18 +32,44 @@ export function OpportunityCard({ opportunity, compact = false }: OpportunityCar
           >
             {opportunity.priority}
           </span>
+          {brief ? (
+            <span className="font-mono text-[10px] uppercase tracking-wide text-ink-500">
+              {researchStatusLabel(brief.research_status)}
+            </span>
+          ) : null}
         </div>
-        <span className="font-mono text-sm text-ink-100">
-          score {opportunity.opportunity_score}
+        <span
+          className="font-mono text-sm text-ink-100"
+          title={RESEARCH_OPPORTUNITY_SCORE_HELP}
+        >
+          Research Opportunity Score {opportunity.opportunity_score}/100
         </span>
       </div>
 
-      <p className="mt-2 text-sm leading-relaxed text-ink-300">{opportunity.summary}</p>
+      <p className="mt-2 text-sm leading-relaxed text-ink-300">
+        {brief?.why_interesting || opportunity.summary}
+      </p>
+
+      <p className="mt-2 text-[11px] leading-relaxed text-ink-500">
+        High Research Opportunity Score ≠ successful strategy. An asset can score
+        100/100 while every tested hypothesis is rejected.
+      </p>
+
+      {brief ? (
+        <div className="mt-2 font-mono text-[11px] text-ink-500">
+          {brief.hypotheses_generated} hypothes
+          {brief.hypotheses_generated === 1 ? "is" : "es"} generated from this
+          opportunity
+        </div>
+      ) : null}
 
       {!compact && opportunity.signal_highlights.length > 0 ? (
         <ul className="mt-3 space-y-1">
           {opportunity.signal_highlights.map((h) => (
-            <li key={h} className="text-xs text-ink-400 before:mr-2 before:text-accent before:content-['›']">
+            <li
+              key={h}
+              className="text-xs text-ink-400 before:mr-2 before:text-accent before:content-['›']"
+            >
               {h}
             </li>
           ))}
@@ -78,7 +116,9 @@ export function OpportunityTable({ opportunities, runId }: OpportunityTableProps
         <thead>
           <tr className="border-b border-ink-700 text-xs uppercase tracking-wider text-ink-400">
             <th className="py-2 pr-3 font-medium">Symbol</th>
-            <th className="py-2 pr-3 font-medium">Score</th>
+            <th className="py-2 pr-3 font-medium" title={RESEARCH_OPPORTUNITY_SCORE_HELP}>
+              Research Opportunity Score
+            </th>
             <th className="py-2 pr-3 font-medium">Priority</th>
             <th className="py-2 pr-3 font-medium">Signals</th>
             <th className="py-2 font-medium">Summary</th>
@@ -91,7 +131,7 @@ export function OpportunityTable({ opportunities, runId }: OpportunityTableProps
               className="border-b border-ink-800/80 align-top hover:bg-ink-800/40"
             >
               <td className="py-2.5 pr-3 font-mono text-accent">{o.symbol}</td>
-              <td className="py-2.5 pr-3 font-mono text-ink-100">
+              <td className="py-2.5 pr-3 font-mono text-ink-100" title={RESEARCH_OPPORTUNITY_SCORE_HELP}>
                 {o.opportunity_score}
               </td>
               <td className="py-2.5 pr-3">

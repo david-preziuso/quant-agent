@@ -96,7 +96,8 @@ def _summary(symbol: str, types: list[AnomalyType], score: int) -> str:
     else:
         signals = ", ".join(type_labels[:-1]) + f", and {type_labels[-1]}"
     return (
-        f"{symbol} shows combined signals ({signals}) with opportunity score {score}/100."
+        f"{symbol} shows combined signals ({signals}) with Research Opportunity Score "
+        f"{score}/100 (unusualness / information richness — not expected return)."
     )
 
 
