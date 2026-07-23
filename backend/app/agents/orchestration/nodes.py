@@ -1,12 +1,10 @@
-"""Stub agent nodes for Phase 1 orchestration.
+"""Orchestration agent nodes.
 
-Real implementations land in later phases; stubs produce structured placeholder
-outputs and persist agent_activity rows so the state machine is end-to-end testable.
+Phases 2–5 use real agents; memory/critic/reporting remain stubs until later phases.
 """
 
 from __future__ import annotations
 
-from datetime import date, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -18,10 +16,7 @@ from app.config import get_settings
 from app.logging_config import get_logger
 from app.schemas.domain import (
     AgentActivityStatus,
-    ConditionOperator,
     EvaluationStatus,
-    FeatureName,
-    HypothesisType,
     MemoryAction,
     ResearchRunState,
 )
@@ -238,55 +233,28 @@ async def planning_node(state: GraphState, session: AsyncSession) -> GraphState:
     await update_run_state(session, run_id, ResearchRunState.RESEARCH_PLANNED)
 
     async def work() -> dict[str, Any]:
-        plans = []
-        today = date.today()
+        from app.agents.planning import ResearchPlanningAgent
+        from app.schemas.agents import PlanningRequest
+        from app.schemas.domain import Hypothesis
+
+        agent = ResearchPlanningAgent()
         active = set(state.get("active_hypothesis_ids") or [])
+        plans = []
         for h in state.get("hypotheses") or []:
             if h["hypothesis_id"] not in active:
                 continue
-            plans.append(
-                {
-                    "plan_id": str(uuid4()),
-                    "hypothesis_id": h["hypothesis_id"],
-                    "asset_universe": h["asset_universe"],
-                    "required_features": [
-                        FeatureName.VOLUME_ZSCORE_30D.value,
-                        FeatureName.RETURN_5D.value,
-                    ],
-                    "entry_rules": {
-                        "conditions": h["signal_conditions"],
-                        "logic": "AND",
-                        "side": "LONG",
-                    },
-                    "exit_rules": {
-                        "holding_period_days": h["holding_period"],
-                        "stop_loss_pct": None,
-                        "take_profit_pct": None,
-                        "conditions": [],
-                        "logic": "OR",
-                    },
-                    "holding_period": h["holding_period"],
-                    "backtest_start": (today - timedelta(days=365 * 3)).isoformat(),
-                    "backtest_end": today.isoformat(),
-                    "benchmark": h.get("benchmark", "SPY"),
-                    "transaction_cost_bps": 5.0,
-                    "walk_forward": {"enabled": False, "train_days": 252, "test_days": 63, "step_days": 21},
-                    "evaluation_metrics": [
-                        "total_return",
-                        "cagr",
-                        "sharpe",
-                        "sortino",
-                        "max_drawdown",
-                        "win_rate",
-                        "n_trades",
-                        "excess_return",
-                    ],
-                }
+            hypothesis = Hypothesis.model_validate(h)
+            plan = await agent.run(
+                session,
+                PlanningRequest(hypothesis=hypothesis),
+                research_run_id=run_id,
+                persist=True,
             )
+            plans.append(plan.model_dump(mode="json"))
         return {
             "plans": plans,
             "output_summary": {"plans_created": len(plans)},
-            "decision": f"Created {len(plans)} stub research plans",
+            "decision": f"Created {len(plans)} research plans",
         }
 
     result = await _run_with_retries(

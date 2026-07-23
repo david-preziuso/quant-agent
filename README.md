@@ -63,7 +63,7 @@ pytest
 | 1 — Architecture, schemas, DB, orchestration stubs | Complete |
 | 2 — Market data + Monitoring | Complete |
 | 3 — Hypothesis Generation (LLM) | Complete |
-| 4 — Research Planning | Planned |
+| 4 — Research Planning | Complete |
 | 5 — Backtesting Engine | Planned |
 | 6 — Critic Agent | Planned |
 | 7 — Research Memory | Planned |
