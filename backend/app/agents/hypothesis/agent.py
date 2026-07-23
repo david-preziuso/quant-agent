@@ -305,6 +305,63 @@ class HypothesisGenerationAgent:
 
         return batch
 
+    async def regenerate(
+        self,
+        session: AsyncSession,
+        *,
+        opportunity: ResearchOpportunity | None = None,
+        anomaly: MarketAnomaly | None = None,
+        feedback: str,
+        previous: Hypothesis,
+        research_run_id: UUID | None = None,
+        persist: bool = True,
+    ) -> Hypothesis:
+        """
+        Rebuild a hypothesis after consistency validation failure.
+
+        Uses deterministic fallback informed by source signals and feedback.
+        Preserves lineage: parent=previous, root from previous, generation+1.
+        """
+        if opportunity is not None:
+            rebuilt = _fallback_from_opportunity(opportunity)
+        elif anomaly is not None:
+            rebuilt = _fallback_hypothesis(anomaly)
+        else:
+            # Last resort: keep structure but drop contradictory RETURN_5D GT positive
+            rebuilt = previous.model_copy(deep=True)
+
+        # Apply feedback-driven corrections for common contradictions
+        rebuilt = _apply_feedback_corrections(rebuilt, opportunity, anomaly, feedback)
+
+        from uuid import uuid4
+
+        child = rebuilt.model_copy(
+            update={
+                "hypothesis_id": uuid4(),
+                "parent_hypothesis_id": previous.hypothesis_id,
+                "root_hypothesis_id": previous.root_hypothesis_id or previous.hypothesis_id,
+                "research_generation": int(previous.research_generation or 0) + 1,
+                "source_anomalies": list(previous.source_anomalies) or list(rebuilt.source_anomalies),
+                "source_opportunity_id": previous.source_opportunity_id or rebuilt.source_opportunity_id,
+                "rationale": (
+                    f"{rebuilt.rationale} Regenerated after validation feedback: {feedback}"
+                )[:2000],
+            }
+        )
+
+        logger.info(
+            "hypothesis_regenerated",
+            parent_id=str(previous.hypothesis_id),
+            child_id=str(child.hypothesis_id),
+            generation=child.research_generation,
+            feedback=feedback[:200],
+        )
+
+        if persist and research_run_id is not None:
+            await self._persist(session, research_run_id, [child])
+
+        return child
+
     async def _persist(
         self,
         session: AsyncSession,
@@ -322,6 +379,100 @@ class HypothesisGenerationAgent:
                     payload=h.model_dump(mode="json"),
                     pipeline_outcome="GENERATED",
                     opportunity_id=h.source_opportunity_id,
+                    parent_hypothesis_id=h.parent_hypothesis_id,
+                    root_hypothesis_id=h.root_hypothesis_id or h.hypothesis_id,
+                    research_generation=h.research_generation or 0,
                 )
             )
         await session.flush()
+
+
+def _apply_feedback_corrections(
+    hypothesis: Hypothesis,
+    opportunity: ResearchOpportunity | None,
+    anomaly: MarketAnomaly | None,
+    feedback: str,
+) -> Hypothesis:
+    """Nudge regenerated conditions toward consistency with source metrics/types."""
+    from app.services.hypothesis_validation import (
+        _collect_metrics,
+        _source_anomaly_types,
+    )
+
+    anomalies = [anomaly] if anomaly is not None else None
+    metrics = _collect_metrics(opportunity, anomalies)
+    types = _source_anomaly_types(opportunity, anomalies)
+    return_5d = metrics.get("return_5d")
+    return_1d = metrics.get("return_1d")
+
+    conditions: list[SignalCondition] = []
+    for cond in hypothesis.signal_conditions:
+        if (
+            cond.feature == FeatureName.RETURN_5D
+            and return_5d is not None
+            and return_5d < 0
+            and cond.operator in (ConditionOperator.GT, ConditionOperator.GTE)
+            and cond.value >= 0
+        ):
+            conditions.append(
+                SignalCondition(
+                    feature=FeatureName.RETURN_5D,
+                    operator=ConditionOperator.LT,
+                    value=0.0,
+                )
+            )
+            continue
+        if (
+            cond.feature == FeatureName.RETURN_1D
+            and return_1d is not None
+            and return_1d < 0
+            and cond.operator in (ConditionOperator.GT, ConditionOperator.GTE)
+            and cond.value >= 0
+        ):
+            conditions.append(
+                SignalCondition(
+                    feature=FeatureName.ABS_RETURN_1D,
+                    operator=ConditionOperator.GT,
+                    value=0.03,
+                )
+            )
+            continue
+        if cond.feature == FeatureName.VOLUME_ZSCORE_30D:
+            if types & {AnomalyType.UNUSUALLY_LOW_VOLUME}:
+                conditions.append(
+                    SignalCondition(
+                        feature=FeatureName.VOLUME_ZSCORE_30D,
+                        operator=ConditionOperator.LT,
+                        value=-2.0,
+                    )
+                )
+                continue
+            if types & {
+                AnomalyType.UNUSUALLY_HIGH_VOLUME,
+                AnomalyType.ABNORMAL_VOLUME,
+            }:
+                conditions.append(
+                    SignalCondition(
+                        feature=FeatureName.VOLUME_ZSCORE_30D,
+                        operator=ConditionOperator.GT,
+                        value=2.0,
+                    )
+                )
+                continue
+        conditions.append(cond)
+
+    if not conditions:
+        conditions = list(hypothesis.signal_conditions)
+
+    holding = min(max(hypothesis.holding_period, 1), 60)
+    updated = hypothesis.model_copy(
+        update={
+            "signal_conditions": conditions,
+            "holding_period": holding,
+            "hypothesis_statement": (
+                f"{hypothesis.hypothesis_statement} "
+                f"[Adjusted for consistency: {feedback[:180]}]"
+            )[:2000],
+        }
+    )
+    return updated

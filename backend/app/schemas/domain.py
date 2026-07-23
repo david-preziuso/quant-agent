@@ -51,6 +51,8 @@ class HypothesisPipelineOutcome(StrEnum):
     RESEARCH_PLANNING_FAILED = "RESEARCH_PLANNING_FAILED"
     INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
     BACKTEST_FAILED = "BACKTEST_FAILED"
+    INVALID_HYPOTHESIS = "INVALID_HYPOTHESIS"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
     PROMISING = "PROMISING"
     NEEDS_MORE_RESEARCH = "NEEDS_MORE_RESEARCH"
     REJECTED = "REJECTED"
@@ -79,6 +81,7 @@ class EvaluationStatus(StrEnum):
     REJECTED = "REJECTED"
     NEEDS_MORE_RESEARCH = "NEEDS_MORE_RESEARCH"
     PROMISING = "PROMISING"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
 
 
 class AgentActivityStatus(StrEnum):
@@ -209,6 +212,15 @@ class Hypothesis(BaseModel):
     source_anomalies: list[UUID] = Field(default_factory=list)
     source_opportunity_id: UUID | None = None
     research_question: str | None = None
+    parent_hypothesis_id: UUID | None = None
+    root_hypothesis_id: UUID | None = None
+    research_generation: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _ensure_lineage(self) -> Hypothesis:
+        if self.root_hypothesis_id is None:
+            self.root_hypothesis_id = self.hypothesis_id
+        return self
 
 
 class ResearchPlan(BaseModel):
@@ -342,6 +354,8 @@ class ResearchRunCounts(BaseModel):
     needs_more_research: int = 0
     rejected: int = 0
     duplicates_skipped: int = 0
+    insufficient_evidence: int = 0
+    invalid_hypotheses: int = 0
 
 
 class PipelineStageEvent(BaseModel):

@@ -155,6 +155,14 @@ class HypothesisRecord(Base):
     pipeline_outcome: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pipeline_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     opportunity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    parent_hypothesis_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True, index=True
+    )
+    root_hypothesis_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True, index=True
+    )
+    research_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    memory_metadata: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     human_review: Mapped[str | None] = mapped_column(String(64), nullable=True)
     human_review_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -273,6 +281,23 @@ class PromptVersion(Base):
     template: Mapped[str] = mapped_column(Text, nullable=False, default="")
     template_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     is_active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class ResearchExport(Base):
+    __tablename__ = "research_exports"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    research_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), index=True
+    )
+    export_type: Mapped[str] = mapped_column(String(32), nullable=False, default="CSV")
+    file_name: Mapped[str] = mapped_column(String(512), nullable=False)
+    file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="SUCCEEDED")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

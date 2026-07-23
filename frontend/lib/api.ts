@@ -9,9 +9,11 @@ import type {
   MarketAnomaly,
   OpportunityListResponse,
   ResearchBrief,
+  ResearchExportResponse,
   ResearchOpportunity,
   ResearchReport,
   ResearchRunDetail,
+  SchedulerStatus,
 } from "./types";
 
 const API_BASE =
@@ -53,6 +55,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   return res.json() as Promise<T>;
+}
+
+function filenameFromContentDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const match = /filename\*?=(?:UTF-8''|")?([^\";]+)"?/i.exec(header);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1].trim());
+  } catch {
+    return match[1].trim();
+  }
 }
 
 export const api = {
@@ -130,5 +143,44 @@ export const api = {
 
   getReport(id: string): Promise<ResearchReport> {
     return request(`/api/v1/reports/${id}`);
+  },
+
+  /** GET CSV export as a blob and trigger a browser download. */
+  async downloadExport(runId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/api/v1/research-runs/${runId}/export`, {
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const body = (await res.json()) as { detail?: string };
+        if (body.detail) detail = body.detail;
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail);
+    }
+    const blob = await res.blob();
+    const filename =
+      filenameFromContentDisposition(res.headers.get("Content-Disposition")) ||
+      `research-run-${runId}.csv`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  regenerateExport(runId: string): Promise<ResearchExportResponse> {
+    return request(`/api/v1/research-runs/${runId}/export`, {
+      method: "POST",
+    });
+  },
+
+  getSchedulerStatus(): Promise<SchedulerStatus> {
+    return request("/api/v1/scheduler/status");
   },
 };

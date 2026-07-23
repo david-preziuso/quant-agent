@@ -1,8 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { EquitySparkline } from "@/components/EquitySparkline";
+import { ScoreSplit } from "@/components/ScoreSplit";
 import { api, ApiError } from "@/lib/api";
-import { badgeClass, shortId, statusTone } from "@/lib/format";
+import {
+  badgeClass,
+  evaluationStatusLabel,
+  shortId,
+  statusTone,
+} from "@/lib/format";
 import type { EquityPoint, PerformanceMetrics, ResearchReport } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -124,6 +130,7 @@ export default async function ReportPage({ params }: PageProps) {
   let hypothesisTitle: string | null = null;
   let hypothesisStatement: string | null = null;
   let hypothesisRationale: string | null = null;
+  let hypothesisConfidence: number | null = null;
   try {
     const artifact = await api.getHypothesisArtifact(report.hypothesis_id);
     equityCurve = artifact.backtest_result?.equity_curve ?? [];
@@ -131,6 +138,7 @@ export default async function ReportPage({ params }: PageProps) {
     hypothesisTitle = artifact.hypothesis.title;
     hypothesisStatement = artifact.hypothesis.hypothesis_statement;
     hypothesisRationale = artifact.hypothesis.rationale;
+    hypothesisConfidence = artifact.hypothesis.confidence;
   } catch {
     /* optional enrichment */
   }
@@ -161,9 +169,16 @@ export default async function ReportPage({ params }: PageProps) {
           <span
             className={`inline-flex rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide ${badgeClass(statusTone(report.status))}`}
           >
-            {report.status}
+            {evaluationStatusLabel(report.status)}
           </span>
         </div>
+        {hypothesisConfidence != null || report.validation_score != null ? (
+          <ScoreSplit
+            confidence={hypothesisConfidence ?? 0}
+            validationScore={report.validation_score}
+            classification={report.status}
+          />
+        ) : null}
         <nav className="flex flex-wrap gap-3 text-sm text-ink-400">
           <Link
             href={`/hypotheses/${report.hypothesis_id}`}
@@ -304,12 +319,21 @@ export default async function ReportPage({ params }: PageProps) {
         <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
           Critic
         </h2>
-        {report.validation_score != null ? (
-          <p className="font-mono text-sm text-ink-200">
-            Validation score {report.validation_score}
-            <span className="ml-2 text-ink-500">· {report.status}</span>
-          </p>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-xs uppercase tracking-wider text-ink-500">
+            Final Classification
+          </span>
+          <span
+            className={`inline-flex rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide ${badgeClass(statusTone(report.status))}`}
+          >
+            {evaluationStatusLabel(report.status)}
+          </span>
+          {report.validation_score != null ? (
+            <span className="font-mono text-xs text-ink-400">
+              Empirical Validation Score {report.validation_score}/100
+            </span>
+          ) : null}
+        </div>
         {report.classification_rationale ? (
           <div className="space-y-1">
             <h3 className="text-xs uppercase tracking-wider text-ink-500">

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +14,7 @@ from app.db.models import (
     EvaluationRecord,
     HypothesisRecord,
     ReportRecord,
+    ResearchExport,
     ResearchOpportunityRecord,
 )
 from app.db.session import AsyncSessionLocal, get_db
@@ -31,6 +34,7 @@ from app.schemas.domain import (
     ResearchRunState,
 )
 from app.services import research_runs as svc
+from app.services.exports.csv_exporter import export_research_run_csv
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/research-runs", tags=["research-runs"])
@@ -107,6 +111,62 @@ async def get_research_run_activity(
     )
 
 
+@router.get("/{run_id}/export")
+async def download_research_run_export(
+    run_id: UUID,
+    db: AsyncSession = Depends(get_db),
+) -> FileResponse:
+    run = await svc.get_research_run(db, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Research run not found")
+
+    export = (
+        await db.execute(
+            select(ResearchExport)
+            .where(
+                ResearchExport.research_run_id == run_id,
+                ResearchExport.export_type == "CSV",
+                ResearchExport.status == "SUCCEEDED",
+            )
+            .order_by(ResearchExport.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if export is None:
+        raise HTTPException(status_code=404, detail="No CSV export found for this research run")
+
+    path = Path(export.file_path)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Export file missing on disk")
+
+    return FileResponse(
+        path=path,
+        filename=export.file_name,
+        media_type="text/csv",
+    )
+
+
+@router.post("/{run_id}/export")
+async def regenerate_research_run_export(
+    run_id: UUID,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    run = await svc.get_research_run(db, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Research run not found")
+
+    export = await export_research_run_csv(db, run_id)
+    await db.commit()
+    return {
+        "export_id": str(export.id),
+        "research_run_id": str(run_id),
+        "file_name": export.file_name,
+        "file_path": export.file_path,
+        "status": export.status,
+        "error": export.error,
+    }
+
+
 @router.get("/{run_id}/brief", response_model=ResearchBrief)
 async def get_research_run_brief(
     run_id: UUID,
@@ -131,7 +191,8 @@ async def get_research_run_brief(
     counts = summary.counts
     headline = (
         f"Research run {str(run_id)[:8]}… — {counts.promising} promising, "
-        f"{counts.needs_more_research} need more research, {counts.rejected} rejected"
+        f"{counts.needs_more_research} need more research, {counts.rejected} rejected, "
+        f"{counts.insufficient_evidence} insufficient evidence"
     )
 
     opp_rows = (
@@ -159,6 +220,8 @@ async def get_research_run_brief(
         "promising": [],
         "needs_more": [],
         "rejected": [],
+        "insufficient_evidence": [],
+        "invalid_hypotheses": [],
         "stopped_before_backtest": [],
     }
     stopped = {
@@ -182,6 +245,10 @@ async def get_research_run_brief(
             outcomes["needs_more"].append(entry)
         elif outcome == HypothesisPipelineOutcome.REJECTED.value:
             outcomes["rejected"].append(entry)
+        elif outcome == HypothesisPipelineOutcome.INSUFFICIENT_EVIDENCE.value:
+            outcomes["insufficient_evidence"].append(entry)
+        elif outcome == HypothesisPipelineOutcome.INVALID_HYPOTHESIS.value:
+            outcomes["invalid_hypotheses"].append(entry)
         elif outcome in stopped:
             outcomes["stopped_before_backtest"].append(entry)
 
@@ -207,13 +274,30 @@ async def get_research_run_brief(
                     seen_steps.add(step)
                     next_steps.append(step)
 
+    investigated = [h.title for h in hyp_rows[:8]]
+    stopped_why = [
+        f"{e['title']}: {e.get('pipeline_reason') or e.get('pipeline_outcome')}"
+        for key in (
+            "invalid_hypotheses",
+            "stopped_before_backtest",
+            "rejected",
+            "insufficient_evidence",
+        )
+        for e in outcomes.get(key, [])[:3]
+    ]
+
     executive = (
-        f"Analyzed {counts.assets_analyzed} assets, detected {counts.anomalies_detected} anomalies "
-        f"forming {counts.opportunities_identified} opportunities, generated "
-        f"{counts.hypotheses_generated} hypotheses, advanced "
-        f"{counts.hypotheses_advanced_to_backtesting} to backtesting. "
-        f"Outcomes: {counts.promising} promising, {counts.needs_more_research} need more research, "
-        f"{counts.rejected} rejected, {counts.duplicates_skipped} duplicates skipped."
+        f"TODAY'S MARKET OBSERVATIONS: Analyzed {counts.assets_analyzed} assets; "
+        f"detected {counts.anomalies_detected} anomalies forming "
+        f"{counts.opportunities_identified} opportunities. "
+        f"TOP RESEARCH OPPORTUNITIES: generated {counts.hypotheses_generated} hypotheses, "
+        f"advanced {counts.hypotheses_advanced_to_backtesting} to backtesting. "
+        f"RESEARCH OUTCOMES: {counts.promising} promising, "
+        f"{counts.needs_more_research} need more research, {counts.rejected} rejected, "
+        f"{counts.insufficient_evidence} insufficient evidence, "
+        f"{counts.invalid_hypotheses} invalid, {counts.duplicates_skipped} duplicates skipped. "
+        f"Investigated: {'; '.join(investigated) if investigated else 'none'}. "
+        f"Stopped because: {'; '.join(stopped_why[:4]) if stopped_why else 'n/a'}."
     )
 
     return ResearchBrief(

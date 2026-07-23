@@ -114,6 +114,10 @@ def test_status_from_score():
     assert status_from_score(40) == EvaluationStatus.NEEDS_MORE_RESEARCH
     assert status_from_score(64) == EvaluationStatus.NEEDS_MORE_RESEARCH
     assert status_from_score(65) == EvaluationStatus.PROMISING
+    assert (
+        status_from_score(10, risk_flags=["INSUFFICIENT_EVIDENCE"])
+        == EvaluationStatus.INSUFFICIENT_EVIDENCE
+    )
 
 
 def test_rules_promising_clean_metrics():
@@ -123,7 +127,9 @@ def test_rules_promising_clean_metrics():
     score, flags, strengths, weaknesses, _ = apply_rule_checks(result.metrics, result)
     assert flags == []
     assert score == 100
-    assert status_from_score(score) == EvaluationStatus.PROMISING
+    assert status_from_score(score, risk_flags=flags, n_trades=result.metrics.n_trades) == (
+        EvaluationStatus.PROMISING
+    )
     assert strengths
     assert not weaknesses
 
@@ -132,12 +138,18 @@ def test_rules_weak_sample_and_poor_sharpe():
     h = _hypothesis()
     plan = _plan(h)
     result = _result(h, plan, _metrics(n_trades=5, sharpe=0.1, excess_return=0.02))
-    score, flags, _, weaknesses, next_steps = apply_rule_checks(result.metrics, result)
+    score, flags, _, weaknesses, next_steps = apply_rule_checks(
+        result.metrics, result, min_backtest_trades=20
+    )
     assert "WEAK_SAMPLE_SIZE" in flags
+    assert "INSUFFICIENT_EVIDENCE" in flags
     assert "POOR_SHARPE" in flags
-    assert score == 100 - 25 - 20
     assert any("sample" in w.lower() for w in weaknesses)
     assert next_steps
+    assert (
+        status_from_score(score, risk_flags=flags, n_trades=5, min_backtest_trades=20)
+        == EvaluationStatus.INSUFFICIENT_EVIDENCE
+    )
 
 
 def test_rules_large_drawdown_negative_excess_high_turnover():
@@ -160,7 +172,7 @@ def test_rules_large_drawdown_negative_excess_high_turnover():
     assert "HIGH_TURNOVER" in flags
     assert "POOR_SHARPE" in flags
     assert score < 40
-    assert status_from_score(score) == EvaluationStatus.REJECTED
+    assert status_from_score(score, risk_flags=flags, n_trades=200) == EvaluationStatus.REJECTED
 
 
 @pytest_asyncio.fixture
@@ -212,10 +224,8 @@ async def test_critic_agent_fallback_persists(db_session: AsyncSession):
 
     assert evaluation.validation_score < 65
     assert "WEAK_SAMPLE_SIZE" in evaluation.risk_flags
-    assert evaluation.status in (
-        EvaluationStatus.REJECTED,
-        EvaluationStatus.NEEDS_MORE_RESEARCH,
-    )
+    assert "INSUFFICIENT_EVIDENCE" in evaluation.risk_flags
+    assert evaluation.status == EvaluationStatus.INSUFFICIENT_EVIDENCE
 
     rows = (
         await db_session.execute(

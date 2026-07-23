@@ -18,7 +18,8 @@ export type ResearchTrigger = "SCHEDULED" | "MANUAL";
 export type EvaluationStatus =
   | "REJECTED"
   | "NEEDS_MORE_RESEARCH"
-  | "PROMISING";
+  | "PROMISING"
+  | "INSUFFICIENT_EVIDENCE";
 
 export type AgentActivityStatus =
   | "STARTED"
@@ -50,6 +51,8 @@ export type HypothesisPipelineOutcome =
   | "RESEARCH_PLANNING_FAILED"
   | "INSUFFICIENT_DATA"
   | "BACKTEST_FAILED"
+  | "INVALID_HYPOTHESIS"
+  | "INSUFFICIENT_EVIDENCE"
   | "PROMISING"
   | "NEEDS_MORE_RESEARCH"
   | "REJECTED";
@@ -71,6 +74,8 @@ export interface ResearchRunCounts {
   needs_more_research: number;
   rejected: number;
   duplicates_skipped: number;
+  insufficient_evidence: number;
+  invalid_hypotheses: number;
 }
 
 export interface ResearchRunDetail {
@@ -325,4 +330,26 @@ export interface HumanReviewResponse {
   action: HumanReviewAction;
   status: EvaluationStatus | null;
   message: string;
+}
+
+export interface SchedulerStatus {
+  enabled: boolean;
+  timezone: string;
+  configured_run_time: string;
+  next_run: string | null;
+  last_run_id: string | null;
+  last_run_status: string | null;
+  last_run_time: string | null;
+  last_skip_reason: string | null;
+  is_trading_day_today: boolean;
+  local_date_today: string;
+}
+
+export interface ResearchExportResponse {
+  export_id: string;
+  research_run_id: string;
+  file_name: string;
+  file_path: string;
+  status: string;
+  error: string | null;
 }

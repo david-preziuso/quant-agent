@@ -17,6 +17,7 @@ from app.agents.orchestration.nodes import (
     monitoring_node,
     planning_node,
     reporting_node,
+    validation_node,
 )
 from app.agents.orchestration.state import GraphState, initial_graph_state
 from app.logging_config import get_logger
@@ -35,6 +36,9 @@ def build_research_graph(session: AsyncSession):
 
     async def memory(state: GraphState) -> GraphState:
         return await memory_node(state, session)
+
+    async def validation(state: GraphState) -> GraphState:
+        return await validation_node(state, session)
 
     async def planning(state: GraphState) -> GraphState:
         return await planning_node(state, session)
@@ -74,12 +78,20 @@ def build_research_graph(session: AsyncSession):
             return "fail"
         if not state.get("active_hypothesis_ids"):
             return "complete"
+        return "validation"
+
+    def route_after_validation(state: GraphState) -> str:
+        if state.get("error"):
+            return "fail"
+        if not state.get("active_hypothesis_ids"):
+            return "complete"
         return "planning"
 
     graph = StateGraph(GraphState)
     graph.add_node("monitoring", monitoring)
     graph.add_node("hypothesis", hypothesis)
     graph.add_node("memory", memory)
+    graph.add_node("validation", validation)
     graph.add_node("planning", planning)
     graph.add_node("backtesting", backtesting)
     graph.add_node("critic", critic)
@@ -101,6 +113,11 @@ def build_research_graph(session: AsyncSession):
     graph.add_conditional_edges(
         "memory",
         route_after_memory,
+        {"validation": "validation", "complete": "complete", "fail": "fail"},
+    )
+    graph.add_conditional_edges(
+        "validation",
+        route_after_validation,
         {"planning": "planning", "complete": "complete", "fail": "fail"},
     )
     graph.add_edge("planning", "backtesting")

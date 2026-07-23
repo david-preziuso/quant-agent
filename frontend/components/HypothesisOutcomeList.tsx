@@ -1,8 +1,8 @@
 import Link from "next/link";
+import { ScoreSplit } from "@/components/ScoreSplit";
 import type { HypothesisArtifact, HypothesisPipelineOutcome } from "@/lib/types";
 import {
   badgeClass,
-  formatPct,
   pipelineOutcomeLabel,
   pipelineOutcomeTone,
 } from "@/lib/format";
@@ -11,6 +11,16 @@ interface HypothesisOutcomeListProps {
   artifacts: HypothesisArtifact[];
   outcomeFilter?: HypothesisPipelineOutcome | string | null;
 }
+
+const ADVANCED_OUTCOMES = new Set([
+  "ADVANCED_TO_BACKTESTING",
+  "PROMISING",
+  "NEEDS_MORE_RESEARCH",
+  "REJECTED",
+  "INSUFFICIENT_EVIDENCE",
+  "BACKTEST_FAILED",
+  "INSUFFICIENT_DATA",
+]);
 
 export function HypothesisOutcomeList({
   artifacts,
@@ -21,16 +31,8 @@ export function HypothesisOutcomeList({
       ? artifacts.filter((a) => {
           const o = a.pipeline_outcome;
           if (!o) return false;
-          // ADVANCED_TO_BACKTESTING filter also shows later pipeline outcomes
           if (outcomeFilter === "ADVANCED_TO_BACKTESTING") {
-            return (
-              o === "ADVANCED_TO_BACKTESTING" ||
-              o === "PROMISING" ||
-              o === "NEEDS_MORE_RESEARCH" ||
-              o === "REJECTED" ||
-              o === "BACKTEST_FAILED" ||
-              o === "INSUFFICIENT_DATA"
-            );
+            return ADVANCED_OUTCOMES.has(o);
           }
           return o === outcomeFilter;
         })
@@ -40,7 +42,7 @@ export function HypothesisOutcomeList({
     return (
       <p className="text-sm text-ink-400">
         {outcomeFilter
-          ? `No hypotheses with outcome ${outcomeFilter}.`
+          ? `No hypotheses with outcome ${pipelineOutcomeLabel(outcomeFilter)}.`
           : "No hypotheses for this run."}
       </p>
     );
@@ -59,22 +61,27 @@ export function HypothesisOutcomeList({
               >
                 {h.title}
               </Link>
-              <div className="flex flex-wrap items-center gap-2">
-                {a.pipeline_outcome ? (
-                  <span
-                    className={`inline-flex rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide ${badgeClass(pipelineOutcomeTone(a.pipeline_outcome))}`}
-                  >
-                    {pipelineOutcomeLabel(a.pipeline_outcome)}
-                  </span>
-                ) : (
-                  <span className="font-mono text-[10px] uppercase text-ink-500">
-                    pending
-                  </span>
-                )}
-                <span className="font-mono text-xs text-accent">
-                  {formatPct(h.confidence)}
+              {a.pipeline_outcome ? (
+                <span
+                  className={`inline-flex rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide ${badgeClass(pipelineOutcomeTone(a.pipeline_outcome))}`}
+                >
+                  {pipelineOutcomeLabel(a.pipeline_outcome)}
                 </span>
-              </div>
+              ) : (
+                <span className="font-mono text-[10px] uppercase text-ink-500">
+                  pending
+                </span>
+              )}
+            </div>
+            <div className="mt-2">
+              <ScoreSplit
+                confidence={h.confidence}
+                validationScore={a.evaluation?.validation_score}
+                classification={
+                  a.evaluation?.status ?? a.pipeline_outcome ?? null
+                }
+                compact
+              />
             </div>
             <p className="mt-2 text-sm leading-relaxed text-ink-300">
               {h.hypothesis_statement}

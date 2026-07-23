@@ -18,10 +18,11 @@ The system runs an end-to-end **research cycle** on a schedule (or on demand):
 4. **Check research memory** for near-duplicate experiments and skip/extend when appropriate.
 5. **Plan** executable experiments (entry/exit rules, costs, date ranges, metrics).
 6. **Backtest** without look-ahead bias; compute Sharpe, drawdown, excess return, etc.
-7. **Critique** results skeptically (rule engine + optional LLM); label PROMISING / NEEDS MORE RESEARCH / REJECTED.
-8. **Report** concise research briefs and persist the full run for the dashboard.
+7. **Critique** results skeptically (rule engine + optional LLM); label PROMISING / NEEDS MORE RESEARCH / REJECTED / INSUFFICIENT_EVIDENCE.
+8. **Validate** hypothesis consistency against source anomalies before planning (regenerate once on failure).
+9. **Report** concise research briefs, persist the full run, and **auto-export CSV**.
 
-Operators review findings in the Next.js UI: drill into counts, inspect agent activity, and approve/dismiss hypotheses.
+Operators review findings in the Next.js UI: drill into counts, inspect agent activity, download CSVs, and approve/dismiss hypotheses.
 
 ```text
 Market Data + News (price/volume MVP)
@@ -52,7 +53,7 @@ Reporting Agent → Ranked Research Insights → Human Review
 ```text
 ┌─────────────┐     ┌──────────────────┐     ┌─────────────────┐
 │ APScheduler │────▶│ Orchestration    │────▶│ Specialized     │
-│ (daily UTC) │     │ (LangGraph FSM)  │     │ Agents          │
+│ 5pm ET NYSE │     │ (LangGraph FSM)  │     │ Agents          │
 └─────────────┘     └────────┬─────────┘     └────────┬────────┘
 ┌─────────────┐              │                        │
 │ POST /runs  │──────────────┘                        ▼
@@ -170,6 +171,53 @@ curl -X POST http://localhost:8000/api/v1/research-runs \
   -d '{"trigger": "MANUAL"}'
 ```
 
+Or use **Run Research Cycle** on the dashboard.
+
+### Automatic daily schedule (5:00 PM ET)
+
+The API process starts APScheduler on boot. By default it runs a full research cycle at **5:00 PM America/New_York** on **NYSE trading days only**.
+
+| Setting | Default | Purpose |
+|---------|---------|---------|
+| `RESEARCH_SCHEDULER_ENABLED` | `true` | Set `false` to disable scheduled runs |
+| `RESEARCH_SCHEDULE_HOUR` | `17` | Local hour in the configured timezone |
+| `RESEARCH_SCHEDULE_MINUTE` | `0` | Local minute |
+| `RESEARCH_SCHEDULE_TIMEZONE` | `America/New_York` | IANA timezone (DST-aware; not a fixed UTC offset) |
+
+**Trading-day detection:** uses `pandas_market_calendars` (XNYS/NYSE). The job skips Saturdays, Sundays, and NYSE holidays. Early-close days still fire at 5:00 PM ET for the MVP.
+
+**Dedupe:** skips if another research run is already active, or if a `SCHEDULED` run already started that local trading day.
+
+```bash
+# Disable scheduled runs
+export RESEARCH_SCHEDULER_ENABLED=false
+
+# Inspect scheduler
+curl http://localhost:8000/api/v1/scheduler/status
+```
+
+### CSV exports
+
+After every **COMPLETED** research run (manual or scheduled), the platform writes a CSV under `EXPORT_DIR` (default `./exports`):
+
+```text
+quant-lab-research-YYYY-MM-DD-{short_run_id}.csv
+```
+
+One row per generated hypothesis (empty cells when metrics are unavailable). Export failures are logged separately and do **not** mark the research run as FAILED.
+
+| Action | How |
+|--------|-----|
+| Download | UI **Download CSV** on a completed run, or `GET /api/v1/research-runs/{id}/export` |
+| Regenerate | UI **Regenerate**, or `POST /api/v1/research-runs/{id}/export` |
+
+```bash
+curl -OJ http://localhost:8000/api/v1/research-runs/{id}/export
+curl -X POST http://localhost:8000/api/v1/research-runs/{id}/export
+```
+
+Configure path with `EXPORT_DIR=./exports`. Minimum trades for empirical evaluation: `MIN_BACKTEST_TRADES=20` (below that → `INSUFFICIENT_EVIDENCE`, not `REJECTED`).
+
 ### Tests
 
 ```bash
@@ -190,10 +238,14 @@ Without `OPENAI_API_KEY`, agents use deterministic fallbacks so the full pipelin
 | `GET` | `/api/v1/research-runs/{id}` | Run detail + counts |
 | `GET` | `/api/v1/research-runs/{id}/activity` | Agent activity timeline |
 | `GET` | `/api/v1/research-runs/{id}/brief` | Research brief |
+| `GET` | `/api/v1/research-runs/{id}/export` | Download CSV |
+| `POST` | `/api/v1/research-runs/{id}/export` | Regenerate CSV |
 | `GET` | `/api/v1/anomalies?runId=` | Anomalies for a run |
-| `GET` | `/api/v1/hypotheses?runId=` | Hypotheses for a run |
+| `GET` | `/api/v1/opportunities?runId=` | Research opportunities |
+| `GET` | `/api/v1/hypotheses?runId=` | Hypothesis artifacts |
 | `POST` | `/api/v1/hypotheses/{id}/review` | HITL review |
 | `GET` | `/api/v1/reports/{id}` | Research report |
+| `GET` | `/api/v1/scheduler/status` | Scheduler health / next run |
 | `GET` | `/api/v1/health` | Health check |
 
 ---
@@ -232,3 +284,4 @@ quant-agent/
 | 8 | Reporting | Complete |
 | 9 | Scheduled cycles | Complete |
 | 10 | Dashboard | Complete |
+| 11 | Correctness, CSV export, 5pm ET NYSE scheduler | Complete |

@@ -38,7 +38,58 @@ export function anomalyTypeLabel(type: AnomalyType | string): string {
 }
 
 export function pipelineOutcomeLabel(outcome: HypothesisPipelineOutcome | string): string {
-  return String(outcome).replace(/_/g, " ");
+  switch (outcome) {
+    case "INVALID_HYPOTHESIS":
+      return "Invalid Hypothesis";
+    case "INSUFFICIENT_EVIDENCE":
+      return "Insufficient Evidence";
+    case "SKIPPED_DUPLICATE":
+      return "Skipped Duplicate";
+    case "NEEDS_MORE_RESEARCH":
+      return "Needs More Research";
+    case "REJECTED_BEFORE_BACKTESTING":
+      return "Rejected Before Backtesting";
+    case "RESEARCH_PLANNING_FAILED":
+      return "Research Planning Failed";
+    case "INSUFFICIENT_DATA":
+      return "Insufficient Data";
+    case "BACKTEST_FAILED":
+      return "Backtest Failed";
+    case "ADVANCED_TO_BACKTESTING":
+      return "Advanced to Backtesting";
+    default:
+      return String(outcome)
+        .replace(/_/g, " ")
+        .toLowerCase()
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+}
+
+export function evaluationStatusLabel(status: EvaluationStatus | string): string {
+  switch (status) {
+    case "INSUFFICIENT_EVIDENCE":
+      return "Insufficient Evidence";
+    case "NEEDS_MORE_RESEARCH":
+      return "Needs More Research";
+    case "PROMISING":
+      return "Promising";
+    case "REJECTED":
+      return "Rejected";
+    default:
+      return String(status).replace(/_/g, " ");
+  }
+}
+
+/** AI hypothesis confidence is 0–1; display as integer /100. */
+export function aiConfidenceOutOf100(confidence: number): number {
+  if (!Number.isFinite(confidence)) return 0;
+  return Math.max(0, Math.min(100, Math.round(confidence * 100)));
+}
+
+/** Empirical validation score is already 0–100. */
+export function validationScoreOutOf100(score: number): number {
+  if (!Number.isFinite(score)) return 0;
+  return Math.max(0, Math.min(100, Math.round(score)));
 }
 
 export function pipelineOutcomeTone(
@@ -48,12 +99,14 @@ export function pipelineOutcomeTone(
     case "PROMISING":
       return "ok";
     case "NEEDS_MORE_RESEARCH":
+    case "INSUFFICIENT_EVIDENCE":
       return "warn";
     case "REJECTED":
     case "REJECTED_BEFORE_BACKTESTING":
     case "RESEARCH_PLANNING_FAILED":
     case "INSUFFICIENT_DATA":
     case "BACKTEST_FAILED":
+    case "INVALID_HYPOTHESIS":
       return "bad";
     case "ADVANCED_TO_BACKTESTING":
     case "GENERATED":
@@ -105,19 +158,25 @@ export function stateTone(
 }
 
 export function statusTone(
-  status: AgentActivityStatus | EvaluationStatus,
+  status: AgentActivityStatus | EvaluationStatus | string,
 ): "neutral" | "active" | "ok" | "bad" | "warn" {
   switch (status) {
     case "SUCCEEDED":
     case "PROMISING":
+    case "promising":
       return "ok";
     case "FAILED":
     case "REJECTED":
+    case "rejected":
+    case "invalid_hypotheses":
       return "bad";
     case "RETRYING":
     case "STARTED":
       return "active";
     case "NEEDS_MORE_RESEARCH":
+    case "needs_more_research":
+    case "INSUFFICIENT_EVIDENCE":
+    case "insufficient_evidence":
       return "warn";
     default:
       return "neutral";

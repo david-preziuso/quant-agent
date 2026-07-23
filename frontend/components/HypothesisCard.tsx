@@ -1,13 +1,20 @@
 import Link from "next/link";
-import type { Hypothesis } from "@/lib/types";
-import { formatPct } from "@/lib/format";
+import { ScoreSplit } from "@/components/ScoreSplit";
+import type { EvaluationResult, Hypothesis } from "@/lib/types";
 
 interface HypothesisCardProps {
   hypothesis: Hypothesis;
+  evaluation?: EvaluationResult | null;
+  classification?: string | null;
   compact?: boolean;
 }
 
-export function HypothesisCard({ hypothesis, compact = false }: HypothesisCardProps) {
+export function HypothesisCard({
+  hypothesis,
+  evaluation,
+  classification,
+  compact = false,
+}: HypothesisCardProps) {
   return (
     <article className="border-b border-ink-700 py-4 last:border-b-0">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -17,10 +24,17 @@ export function HypothesisCard({ hypothesis, compact = false }: HypothesisCardPr
         >
           {hypothesis.title}
         </Link>
-        <div className="flex items-center gap-3 font-mono text-xs text-ink-400">
-          <span>{hypothesis.hypothesis_type}</span>
-          <span className="text-accent">{formatPct(hypothesis.confidence)}</span>
-        </div>
+        <span className="font-mono text-xs text-ink-400">
+          {hypothesis.hypothesis_type}
+        </span>
+      </div>
+      <div className="mt-2">
+        <ScoreSplit
+          confidence={hypothesis.confidence}
+          validationScore={evaluation?.validation_score}
+          classification={classification ?? evaluation?.status ?? null}
+          compact
+        />
       </div>
       <p className="mt-2 text-sm leading-relaxed text-ink-300">
         {hypothesis.hypothesis_statement}

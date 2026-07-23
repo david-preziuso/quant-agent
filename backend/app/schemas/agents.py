@@ -77,6 +77,11 @@ class MemoryDecision(BaseModel):
     similar_run_ids: list[UUID] = Field(default_factory=list)
     reason: str
     modified_hypothesis: Hypothesis | None = None
+    similarity_score: float | None = None
+    previous_classification: str | None = None
+    previous_validation_score: int | None = None
+    previous_report_id: UUID | None = None
+    previous_run_date: date | None = None
 
 
 # ---------------------------------------------------------------------------

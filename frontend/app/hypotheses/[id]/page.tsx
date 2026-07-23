@@ -4,14 +4,9 @@ import { AnomalyTable } from "@/components/AnomalyTable";
 import { HypothesisPipeline } from "@/components/HypothesisPipeline";
 import { OpportunityCard } from "@/components/OpportunityCard";
 import { ReviewActions } from "@/components/ReviewActions";
+import { ScoreSplit } from "@/components/ScoreSplit";
 import { api, ApiError } from "@/lib/api";
-import {
-  badgeClass,
-  formatPct,
-  pipelineOutcomeLabel,
-  pipelineOutcomeTone,
-  shortId,
-} from "@/lib/format";
+import { shortId } from "@/lib/format";
 import type { ResearchPlan } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -97,22 +92,10 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
             hypotheses/{shortId(id)}
           </span>
         </div>
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h1 className="text-2xl font-semibold tracking-tight text-ink-100">
-            {hypothesis.title}
-          </h1>
-          <span className="font-mono text-sm text-accent">
-            {formatPct(hypothesis.confidence)} conf
-          </span>
-        </div>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink-100">
+          {hypothesis.title}
+        </h1>
         <div className="flex flex-wrap items-center gap-3">
-          {artifact.pipeline_outcome ? (
-            <span
-              className={`inline-flex rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide ${badgeClass(pipelineOutcomeTone(artifact.pipeline_outcome))}`}
-            >
-              {pipelineOutcomeLabel(artifact.pipeline_outcome)}
-            </span>
-          ) : null}
           <span className="font-mono text-xs text-ink-400">
             {hypothesis.hypothesis_type}
           </span>
@@ -132,6 +115,19 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
           </Link>
         ) : null}
       </div>
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+          Confidence vs validation
+        </h2>
+        <ScoreSplit
+          confidence={hypothesis.confidence}
+          validationScore={evaluation?.validation_score}
+          classification={
+            evaluation?.status ?? artifact.pipeline_outcome ?? null
+          }
+        />
+      </section>
 
       <section className="space-y-3">
         <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
@@ -201,13 +197,38 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
       ) : null}
 
       {evaluation ? (
-        <section className="space-y-2">
+        <section className="space-y-3">
           <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
             Critic evaluation
           </h2>
-          <p className="font-mono text-sm text-ink-200">
-            score {evaluation.validation_score} · {evaluation.status}
-          </p>
+          {evaluation.strengths.length > 0 ? (
+            <div className="space-y-1">
+              <h3 className="text-xs uppercase tracking-wider text-ink-500">
+                Strengths
+              </h3>
+              <ul className="space-y-1 text-sm text-ink-300">
+                {evaluation.strengths.map((s) => (
+                  <li key={s} className="before:mr-2 before:text-accent before:content-['›']">
+                    {s}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {evaluation.weaknesses.length > 0 ? (
+            <div className="space-y-1">
+              <h3 className="text-xs uppercase tracking-wider text-ink-500">
+                Weaknesses
+              </h3>
+              <ul className="space-y-1 text-sm text-ink-300">
+                {evaluation.weaknesses.map((s) => (
+                  <li key={s} className="before:mr-2 before:text-accent before:content-['›']">
+                    {s}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </section>
       ) : null}
 

@@ -30,7 +30,8 @@ class GraphState(TypedDict, total=False):
 
     anomalies: Annotated[list[dict[str, Any]], extend_list]
     opportunities: Annotated[list[dict[str, Any]], extend_list]
-    hypotheses: Annotated[list[dict[str, Any]], extend_list]
+    # Overwrite (not extend) so validation can replace regenerated hypotheses
+    hypotheses: list[dict[str, Any]]
     memory_decisions: Annotated[list[dict[str, Any]], extend_list]
     plans: Annotated[list[dict[str, Any]], extend_list]
     backtest_results: Annotated[list[dict[str, Any]], extend_list]
@@ -78,6 +79,8 @@ def initial_graph_state(
             "needs_more_research": 0,
             "rejected": 0,
             "duplicates_skipped": 0,
+            "insufficient_evidence": 0,
+            "invalid_hypotheses": 0,
         },
         ranked_finding_ids=[],
         active_hypothesis_ids=[],

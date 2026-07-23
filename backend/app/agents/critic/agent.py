@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.db.models import EvaluationRecord
 from app.logging_config import get_logger
 from app.schemas.agents import CriticRequest
@@ -25,8 +26,7 @@ from app.services.llm import llm_available, structured_invoke
 logger = get_logger(__name__)
 PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "critic_v1.md"
 
-# Rule thresholds
-WEAK_SAMPLE_N = 20
+# Rule thresholds (sample size comes from settings.min_backtest_trades)
 LARGE_DRAWDOWN = -0.25
 POOR_SHARPE = 0.3
 HIGH_TURNOVER_TRADES_PER_YEAR = 50.0
@@ -34,6 +34,8 @@ HIGH_TURNOVER_TRADES_PER_YEAR = 50.0
 # Score deductions per flag
 DEDUCTIONS = {
     "WEAK_SAMPLE_SIZE": 25,
+    "ZERO_TRADES": 25,
+    "INSUFFICIENT_EVIDENCE": 25,
     "LARGE_MAX_DRAWDOWN": 25,
     "POOR_SHARPE": 20,
     "HIGH_TURNOVER": 15,
@@ -58,51 +60,86 @@ def _turnover_proxy(metrics: PerformanceMetrics, result: BacktestResult) -> floa
 def apply_rule_checks(
     metrics: PerformanceMetrics,
     result: BacktestResult,
+    *,
+    min_backtest_trades: int | None = None,
 ) -> tuple[int, list[str], list[str], list[str], list[str]]:
     """
     Deterministic critic rules.
 
     Returns (score, risk_flags, strengths, weaknesses, recommended_next_steps).
+
+    When n_trades is zero or below the configured minimum, flags include
+    INSUFFICIENT_EVIDENCE (and ZERO_TRADES / WEAK_SAMPLE_SIZE). Callers must use
+    status_from_score(..., risk_flags=...) so these short-circuit to
+    INSUFFICIENT_EVIDENCE rather than REJECTED.
     """
+    min_trades = (
+        min_backtest_trades
+        if min_backtest_trades is not None
+        else get_settings().min_backtest_trades
+    )
     flags: list[str] = []
     strengths: list[str] = []
     weaknesses: list[str] = []
     next_steps: list[str] = []
 
-    if metrics.n_trades < WEAK_SAMPLE_N:
-        flags.append("WEAK_SAMPLE_SIZE")
-        weaknesses.append(
-            f"Weak sample size: only {metrics.n_trades} trades (need ≥ {WEAK_SAMPLE_N})."
+    insufficient = metrics.n_trades == 0 or metrics.n_trades < min_trades
+
+    if metrics.n_trades == 0:
+        flags.append("ZERO_TRADES")
+        flags.append("INSUFFICIENT_EVIDENCE")
+        weaknesses.append("Zero trades — insufficient evidence to evaluate the hypothesis.")
+        next_steps.append(
+            "Relax entry thresholds or extend the backtest window to generate trades."
         )
-        next_steps.append("Extend the backtest window or broaden the universe to gather more trades.")
+    elif metrics.n_trades < min_trades:
+        flags.append("WEAK_SAMPLE_SIZE")
+        flags.append("INSUFFICIENT_EVIDENCE")
+        weaknesses.append(
+            f"Weak sample size: only {metrics.n_trades} trades "
+            f"(need ≥ {min_trades})."
+        )
+        next_steps.append(
+            "Extend the backtest window or broaden the universe to gather more trades."
+        )
     else:
         strengths.append(f"Adequate sample size ({metrics.n_trades} trades).")
 
+    # Empirical risk checks still recorded for context even when sample is weak,
+    # but REJECTED is only assigned when evidence is sufficient (see status_from_score).
     if metrics.max_drawdown < LARGE_DRAWDOWN:
         flags.append("LARGE_MAX_DRAWDOWN")
         weaknesses.append(
             f"Large max drawdown ({metrics.max_drawdown:.1%}; threshold {LARGE_DRAWDOWN:.0%})."
         )
-        next_steps.append("Investigate risk controls (stops, position sizing) or regime filters.")
-    else:
+        if not insufficient:
+            next_steps.append(
+                "Investigate risk controls (stops, position sizing) or regime filters."
+            )
+    elif not insufficient:
         strengths.append(f"Drawdown within tolerance ({metrics.max_drawdown:.1%}).")
 
     if metrics.sharpe < POOR_SHARPE:
         flags.append("POOR_SHARPE")
         weaknesses.append(f"Poor Sharpe ratio ({metrics.sharpe:.2f}; threshold {POOR_SHARPE}).")
-        next_steps.append("Refine signal thresholds or account for costs before promoting further.")
-    else:
+        if not insufficient:
+            next_steps.append(
+                "Refine signal thresholds or account for costs before promoting further."
+            )
+    elif not insufficient:
         strengths.append(f"Acceptable Sharpe ({metrics.sharpe:.2f}).")
 
     turnover = _turnover_proxy(metrics, result)
-    if turnover > HIGH_TURNOVER_TRADES_PER_YEAR:
+    if not insufficient and turnover > HIGH_TURNOVER_TRADES_PER_YEAR:
         flags.append("HIGH_TURNOVER")
         weaknesses.append(
             f"High turnover proxy (~{turnover:.0f} trades/year; threshold "
             f"{HIGH_TURNOVER_TRADES_PER_YEAR:.0f})."
         )
-        next_steps.append("Lengthen holding period or reduce re-entry frequency to cut turnover.")
-    else:
+        next_steps.append(
+            "Lengthen holding period or reduce re-entry frequency to cut turnover."
+        )
+    elif not insufficient:
         strengths.append(f"Turnover proxy acceptable (~{turnover:.0f} trades/year).")
 
     if metrics.excess_return < 0:
@@ -110,8 +147,11 @@ def apply_rule_checks(
         weaknesses.append(
             f"Negative excess return vs benchmark ({metrics.excess_return:.1%})."
         )
-        next_steps.append("Revisit the thesis or reject unless a clear regime subset improves results.")
-    else:
+        if not insufficient:
+            next_steps.append(
+                "Revisit the thesis or reject unless a clear regime subset improves results."
+            )
+    elif not insufficient:
         strengths.append(f"Positive excess return ({metrics.excess_return:.1%}).")
 
     score = 100
@@ -127,7 +167,26 @@ def apply_rule_checks(
     return score, flags, strengths, weaknesses, next_steps
 
 
-def status_from_score(score: int) -> EvaluationStatus:
+def status_from_score(
+    score: int,
+    *,
+    risk_flags: list[str] | None = None,
+    n_trades: int | None = None,
+    min_backtest_trades: int | None = None,
+) -> EvaluationStatus:
+    """Map score → status; insufficient evidence short-circuits before REJECTED."""
+    flags = risk_flags or []
+    if "INSUFFICIENT_EVIDENCE" in flags or "ZERO_TRADES" in flags:
+        return EvaluationStatus.INSUFFICIENT_EVIDENCE
+
+    min_trades = (
+        min_backtest_trades
+        if min_backtest_trades is not None
+        else get_settings().min_backtest_trades
+    )
+    if n_trades is not None and n_trades < min_trades:
+        return EvaluationStatus.INSUFFICIENT_EVIDENCE
+
     if score < 40:
         return EvaluationStatus.REJECTED
     if score < 65:
@@ -194,7 +253,11 @@ class EvaluationCriticAgent:
             request.result.metrics,
             request.result,
         )
-        status = status_from_score(score)
+        status = status_from_score(
+            score,
+            risk_flags=flags,
+            n_trades=request.result.metrics.n_trades,
+        )
         used_llm = False
 
         if not force_fallback and llm_available():

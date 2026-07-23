@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AnomalyTable } from "@/components/AnomalyTable";
 import { BriefSummary } from "@/components/BriefSummary";
+import { DownloadCsvButton } from "@/components/DownloadCsvButton";
 import { HypothesisOutcomeList } from "@/components/HypothesisOutcomeList";
 import { OpportunityTable } from "@/components/OpportunityCard";
 import { RunStatusPoller } from "@/components/RunStatusPoller";
@@ -77,13 +78,16 @@ export default async function RunDetailPage({ params, searchParams }: PageProps)
           <p className="text-sm text-red-300">{run.error}</p>
         ) : null}
         <RunStatusPoller state={run.state} />
-        <div className="flex flex-wrap gap-3 text-sm">
+        <div className="flex flex-wrap items-center gap-4 text-sm">
           <Link
             href={`/activity/${id}`}
             className="text-accent hover:underline"
           >
             Agent activity
           </Link>
+          {run.state === "COMPLETED" ? (
+            <DownloadCsvButton runId={id} allowRegenerate />
+          ) : null}
         </div>
       </div>
 

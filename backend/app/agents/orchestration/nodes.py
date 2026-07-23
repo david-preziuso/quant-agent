@@ -276,6 +276,190 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
     }
 
 
+async def validation_node(state: GraphState, session: AsyncSession) -> GraphState:
+    """Validate active hypotheses for consistency; one regeneration attempt on failure."""
+    run_id = UUID(state["research_run_id"])
+
+    async def work() -> dict[str, Any]:
+        from app.agents.hypothesis import HypothesisGenerationAgent
+        from app.agents.orchestration.activity import complete_activity, start_activity
+        from app.schemas.domain import Hypothesis, MarketAnomaly, ResearchOpportunity
+        from app.services.hypothesis_validation import validate_hypothesis_consistency
+
+        anomalies = [
+            MarketAnomaly.model_validate(a) for a in (state.get("anomalies") or [])
+        ]
+        opportunities = [
+            ResearchOpportunity.model_validate(o)
+            for o in (state.get("opportunities") or [])
+        ]
+        opp_by_id = {str(o.opportunity_id): o for o in opportunities}
+        anomaly_by_id = {str(a.anomaly_id): a for a in anomalies}
+
+        active = {str(x) for x in (state.get("active_hypothesis_ids") or [])}
+        hypotheses = [Hypothesis.model_validate(h) for h in (state.get("hypotheses") or [])]
+        hyp_map = {str(h.hypothesis_id): h for h in hypotheses}
+
+        agent = HypothesisGenerationAgent()
+        invalid = 0
+        still_active: list[str] = []
+        updated_hyps: list[Hypothesis] = list(hypotheses)
+
+        for hid in list(active):
+            h = hyp_map.get(hid)
+            if h is None:
+                continue
+
+            opp = None
+            if h.source_opportunity_id is not None:
+                opp = opp_by_id.get(str(h.source_opportunity_id))
+            linked_anomalies = [
+                anomaly_by_id[str(aid)]
+                for aid in h.source_anomalies
+                if str(aid) in anomaly_by_id
+            ]
+            if opp is None and linked_anomalies:
+                # Fall back to first matching opportunity by symbol
+                sym = linked_anomalies[0].symbol
+                opp = next((o for o in opportunities if o.symbol == sym), None)
+
+            ok, failures = validate_hypothesis_consistency(
+                h, opportunity=opp, anomalies=linked_anomalies or None
+            )
+            if ok:
+                still_active.append(hid)
+                continue
+
+            feedback = "; ".join(failures)
+            activity = await start_activity(
+                session,
+                run_id,
+                "HypothesisValidationAgent",
+                input_summary={
+                    "hypothesis_id": hid,
+                    "failures": failures,
+                },
+            )
+            await complete_activity(
+                session,
+                activity,
+                status=AgentActivityStatus.FAILED,
+                output_summary={"valid": False, "failures": failures},
+                decision=f"Consistency validation failed: {feedback}",
+                error=feedback,
+            )
+
+            # One regeneration attempt
+            try:
+                primary_anomaly = linked_anomalies[0] if linked_anomalies else None
+                regenerated = await agent.regenerate(
+                    session,
+                    opportunity=opp,
+                    anomaly=primary_anomaly,
+                    feedback=feedback,
+                    previous=h,
+                    research_run_id=run_id,
+                    persist=True,
+                )
+                ok2, failures2 = validate_hypothesis_consistency(
+                    regenerated,
+                    opportunity=opp,
+                    anomalies=linked_anomalies or None,
+                )
+                if ok2:
+                    # Supersede previous in map; mark parent invalid-ish as regenerated
+                    await _set_hypothesis_outcome(
+                        session,
+                        h.hypothesis_id,
+                        HypothesisPipelineOutcome.INVALID_HYPOTHESIS,
+                        f"Superseded after regeneration. Original failures: {feedback}",
+                        status="INVALID_HYPOTHESIS",
+                    )
+                    updated_hyps = [
+                        x for x in updated_hyps if str(x.hypothesis_id) != hid
+                    ] + [regenerated]
+                    hyp_map[str(regenerated.hypothesis_id)] = regenerated
+                    still_active.append(str(regenerated.hypothesis_id))
+                    regen_activity = await start_activity(
+                        session,
+                        run_id,
+                        "HypothesisValidationAgent",
+                        input_summary={
+                            "hypothesis_id": str(regenerated.hypothesis_id),
+                            "parent_hypothesis_id": hid,
+                        },
+                    )
+                    await complete_activity(
+                        session,
+                        regen_activity,
+                        status=AgentActivityStatus.SUCCEEDED,
+                        output_summary={"valid": True, "regenerated": True},
+                        decision="Regenerated hypothesis passed consistency validation",
+                    )
+                else:
+                    reason = "; ".join(failures2) if failures2 else feedback
+                    await _set_hypothesis_outcome(
+                        session,
+                        h.hypothesis_id,
+                        HypothesisPipelineOutcome.INVALID_HYPOTHESIS,
+                        reason,
+                        status="INVALID_HYPOTHESIS",
+                    )
+                    await _set_hypothesis_outcome(
+                        session,
+                        regenerated.hypothesis_id,
+                        HypothesisPipelineOutcome.INVALID_HYPOTHESIS,
+                        reason,
+                        status="INVALID_HYPOTHESIS",
+                    )
+                    updated_hyps.append(regenerated)
+                    invalid += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "hypothesis_regeneration_failed",
+                    hypothesis_id=hid,
+                    error=str(exc),
+                )
+                await _set_hypothesis_outcome(
+                    session,
+                    h.hypothesis_id,
+                    HypothesisPipelineOutcome.INVALID_HYPOTHESIS,
+                    feedback,
+                    status="INVALID_HYPOTHESIS",
+                )
+                invalid += 1
+
+        return {
+            "hypotheses": [h.model_dump(mode="json") for h in updated_hyps],
+            "active_hypothesis_ids": still_active,
+            "invalid": invalid,
+            "output_summary": {
+                "active_after_validation": len(still_active),
+                "invalid_hypotheses": invalid,
+            },
+            "decision": (
+                f"Validation: {len(still_active)} active, {invalid} invalid hypotheses"
+            ),
+        }
+
+    result = await _run_with_retries(
+        session,
+        run_id,
+        "HypothesisValidationAgent",
+        {"active_hypotheses": len(state.get("active_hypothesis_ids") or [])},
+        work,
+    )
+    counts = dict(state.get("counts") or {})
+    counts["invalid_hypotheses"] = int(counts.get("invalid_hypotheses") or 0) + int(
+        result.get("invalid") or 0
+    )
+    return {
+        "hypotheses": result["hypotheses"],
+        "active_hypothesis_ids": result["active_hypothesis_ids"],
+        "counts": counts,
+    }
+
+
 async def planning_node(state: GraphState, session: AsyncSession) -> GraphState:
     run_id = UUID(state["research_run_id"])
     await update_run_state(session, run_id, ResearchRunState.RESEARCH_PLANNED)
@@ -428,7 +612,7 @@ async def critic_node(state: GraphState, session: AsyncSession) -> GraphState:
             str(p["hypothesis_id"]): p for p in (state.get("plans") or [])
         }
         evaluations = []
-        promising = needs = rejected = passed = 0
+        promising = needs = rejected = passed = insufficient = 0
         for result_data in state.get("backtest_results") or []:
             result = BacktestResult.model_validate(result_data)
             hid = str(result.hypothesis_id)
@@ -459,6 +643,9 @@ async def critic_node(state: GraphState, session: AsyncSession) -> GraphState:
             elif evaluation.status == EvaluationStatus.NEEDS_MORE_RESEARCH:
                 needs += 1
                 outcome = HypothesisPipelineOutcome.NEEDS_MORE_RESEARCH
+            elif evaluation.status == EvaluationStatus.INSUFFICIENT_EVIDENCE:
+                insufficient += 1
+                outcome = HypothesisPipelineOutcome.INSUFFICIENT_EVIDENCE
             else:
                 rejected += 1
                 outcome = HypothesisPipelineOutcome.REJECTED
@@ -485,13 +672,16 @@ async def critic_node(state: GraphState, session: AsyncSession) -> GraphState:
             "needs": needs,
             "rejected": rejected,
             "passed": passed,
+            "insufficient": insufficient,
             "output_summary": {
                 "promising": promising,
                 "needs_more_research": needs,
                 "rejected": rejected,
+                "insufficient_evidence": insufficient,
             },
             "decision": (
-                f"Critic: {promising} promising, {needs} need more research, {rejected} rejected"
+                f"Critic: {promising} promising, {needs} need more research, "
+                f"{rejected} rejected, {insufficient} insufficient evidence"
             ),
         }
 
@@ -507,6 +697,7 @@ async def critic_node(state: GraphState, session: AsyncSession) -> GraphState:
     counts["needs_more_research"] = result["needs"]
     counts["rejected"] = result["rejected"]
     counts["passed_validation"] = result["passed"]
+    counts["insufficient_evidence"] = result["insufficient"]
     ranked = [
         e["hypothesis_id"]
         for e in sorted(result["evaluations"], key=lambda x: x["validation_score"], reverse=True)
@@ -610,6 +801,17 @@ async def complete_node(state: GraphState, session: AsyncSession) -> GraphState:
         research_run_id=str(run_id),
         counts=state.get("counts"),
     )
+    # Post-run CSV export — never fail the research run
+    try:
+        from app.services.exports.csv_exporter import export_research_run_csv
+
+        await export_research_run_csv(session, run_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception(
+            "csv_export_after_complete_failed",
+            research_run_id=str(run_id),
+            error=str(exc),
+        )
     return {"state": ResearchRunState.COMPLETED.value}
 
 

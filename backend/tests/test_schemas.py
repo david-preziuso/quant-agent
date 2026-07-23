@@ -143,9 +143,40 @@ def test_evaluation_status():
         recommended_next_steps=["oos"],
     )
     assert ev.status == EvaluationStatus.PROMISING
+    assert EvaluationStatus.INSUFFICIENT_EVIDENCE.value == "INSUFFICIENT_EVIDENCE"
 
 
 def test_research_run_states():
     assert ResearchRunState.PENDING.value == "PENDING"
     assert ResearchRunState.COMPLETED.value == "COMPLETED"
     assert ResearchRunState.FAILED.value == "FAILED"
+
+
+def test_pipeline_outcomes_include_invalid_and_insufficient():
+    from app.schemas.domain import HypothesisPipelineOutcome
+
+    assert HypothesisPipelineOutcome.INVALID_HYPOTHESIS.value == "INVALID_HYPOTHESIS"
+    assert HypothesisPipelineOutcome.INSUFFICIENT_EVIDENCE.value == "INSUFFICIENT_EVIDENCE"
+
+
+def test_hypothesis_lineage_defaults():
+    h = Hypothesis(
+        title="Volume momentum",
+        hypothesis_statement="Volume > 2σ and positive 5d momentum → positive 10d excess return",
+        rationale="Anomaly-driven",
+        hypothesis_type=HypothesisType.VOLUME_CONFIRMED_MOMENTUM,
+        asset_universe=["NVDA"],
+        signal_conditions=[
+            SignalCondition(
+                feature=FeatureName.VOLUME_ZSCORE_30D,
+                operator=ConditionOperator.GT,
+                value=2.0,
+            )
+        ],
+        expected_behavior="Positive excess return",
+        holding_period=10,
+        confidence=0.7,
+    )
+    assert h.root_hypothesis_id == h.hypothesis_id
+    assert h.research_generation == 0
+    assert h.parent_hypothesis_id is None

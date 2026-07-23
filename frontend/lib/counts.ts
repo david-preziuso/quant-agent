@@ -12,6 +12,8 @@ const ZERO_COUNTS: ResearchRunCounts = {
   needs_more_research: 0,
   rejected: 0,
   duplicates_skipped: 0,
+  insufficient_evidence: 0,
+  invalid_hypotheses: 0,
 };
 
 /** Fill missing count fields with 0 for older API payloads. */
