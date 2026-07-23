@@ -15,6 +15,7 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://quant:quant@localhost:5432/quant_agent"
     openai_api_key: str = ""
+    openai_model: str = "gpt-4.1-mini"
     log_level: str = "INFO"
     universe_config_path: str = "../config/universe.yaml"
     max_agent_retries: int = 2

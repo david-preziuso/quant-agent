@@ -140,43 +140,31 @@ async def hypothesis_node(state: GraphState, session: AsyncSession) -> GraphStat
     await update_run_state(session, run_id, ResearchRunState.HYPOTHESES_GENERATED)
 
     async def work() -> dict[str, Any]:
-        hypotheses = []
-        for anomaly in (state.get("anomalies") or [])[: state["max_hypotheses"]]:
-            hid = str(uuid4())
-            hypotheses.append(
-                {
-                    "hypothesis_id": hid,
-                    "title": f"[STUB] Volume-confirmed momentum — {anomaly['symbol']}",
-                    "hypothesis_statement": (
-                        f"Assets like {anomaly['symbol']} with volume > 2σ above 30-day average "
-                        "and positive 5-day momentum may show positive excess returns over 10 days."
-                    ),
-                    "rationale": "Stub hypothesis derived from monitoring anomaly.",
-                    "hypothesis_type": HypothesisType.VOLUME_CONFIRMED_MOMENTUM.value,
-                    "asset_universe": [anomaly["symbol"]],
-                    "signal_conditions": [
-                        {
-                            "feature": FeatureName.VOLUME_ZSCORE_30D.value,
-                            "operator": ConditionOperator.GT.value,
-                            "value": 2.0,
-                        },
-                        {
-                            "feature": FeatureName.RETURN_5D.value,
-                            "operator": ConditionOperator.GT.value,
-                            "value": 0.0,
-                        },
-                    ],
-                    "expected_behavior": "Positive excess return vs SPY over holding period",
-                    "holding_period": 10,
-                    "benchmark": "SPY",
-                    "confidence": 0.6,
-                    "source_anomalies": [anomaly["anomaly_id"]],
-                }
-            )
+        from app.agents.hypothesis import HypothesisGenerationAgent
+        from app.schemas.agents import HypothesisRequest
+        from app.schemas.domain import MarketAnomaly
+
+        anomalies = [
+            MarketAnomaly.model_validate(a) for a in (state.get("anomalies") or [])
+        ]
+        agent = HypothesisGenerationAgent()
+        batch = await agent.run(
+            session,
+            HypothesisRequest(
+                anomalies=anomalies,
+                max_hypotheses=int(state["max_hypotheses"]),
+            ),
+            research_run_id=run_id,
+            persist=True,
+        )
+        hypotheses = [h.model_dump(mode="json") for h in batch.hypotheses]
         return {
             "hypotheses": hypotheses,
-            "output_summary": {"hypotheses_generated": len(hypotheses)},
-            "decision": f"Generated {len(hypotheses)} stub hypotheses",
+            "output_summary": {
+                "hypotheses_generated": len(hypotheses),
+                "types": [h.get("hypothesis_type") for h in hypotheses],
+            },
+            "decision": f"Generated {len(hypotheses)} hypotheses",
         }
 
     result = await _run_with_retries(
