@@ -4,12 +4,12 @@ Autonomous multi-agent platform for quantitative research: market monitoring →
 
 **No live trading.** Research and review only.
 
-## Architecture (Phase 1)
+## Architecture
 
 - **Backend:** FastAPI + LangGraph orchestration state machine
 - **Database:** PostgreSQL (SQLAlchemy 2 + Alembic)
-- **Frontend:** Next.js dashboard (scaffold; full UI in Phase 10)
-- **Agents:** Modular stubs with typed Pydantic I/O; real logic in later phases
+- **Frontend:** Next.js 15 App Router dashboard (Phase 10)
+- **Agents:** Monitoring, hypothesis, planning, backtesting, critic, memory, reporting
 
 ## Quick start
 
@@ -17,11 +17,14 @@ Autonomous multi-agent platform for quantitative research: market monitoring →
 # Copy env
 cp .env.example .env
 
-# Start Postgres + API
+# Start Postgres + API + frontend
 docker compose up --build
 
 # API docs
 open http://localhost:8000/docs
+
+# Dashboard
+open http://localhost:3000
 ```
 
 ### Local development (without Docker for the API)
@@ -40,6 +43,17 @@ export UNIVERSE_CONFIG_PATH=../config/universe.yaml
 alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 ```
+
+### Frontend (local)
+
+```bash
+cd frontend
+cp .env.example .env.local   # NEXT_PUBLIC_API_URL=http://localhost:8000
+npm install
+npm run dev
+```
+
+Open http://localhost:3000 — AI Research Brief, run detail, agent activity, hypothesis HITL review, and reports.
 
 ### Manual research cycle
 
@@ -68,5 +82,5 @@ pytest
 | 6 — Critic Agent | Complete |
 | 7 — Research Memory | Complete |
 | 8 — Reporting | Complete |
-| 9 — Scheduled cycles | Planned |
-| 10 — Dashboard | Planned |
+| 9 — Scheduled cycles | Complete |
+| 10 — Dashboard | Complete |
