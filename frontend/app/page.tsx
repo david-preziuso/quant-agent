@@ -3,6 +3,7 @@ import { LearningLoop } from "@/components/LearningLoop";
 import { MarketObservations } from "@/components/MarketObservations";
 import { OpportunityCard } from "@/components/OpportunityCard";
 import { RecommendedNextResearch } from "@/components/RecommendedNextResearch";
+import { ResearchThreadsPanel } from "@/components/ResearchThreadsPanel";
 import { RunList } from "@/components/RunList";
 import { RunSummary } from "@/components/RunSummary";
 import { SchedulerStatusBadge } from "@/components/SchedulerStatusBadge";
@@ -12,19 +13,31 @@ import { WhatTheAiLearned } from "@/components/WhatTheAiLearned";
 import { api } from "@/lib/api";
 import { normalizeCounts } from "@/lib/counts";
 import { badgeClass, formatDateTime, shortId, statusTone } from "@/lib/format";
-import type { EvaluationStatus, ResearchBrief, ResearchRunDetail } from "@/lib/types";
+import type {
+  EvaluationStatus,
+  ResearchBrief,
+  ResearchQueueItem,
+  ResearchRunDetail,
+  ResearchThread,
+} from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 async function loadHomeData(): Promise<{
   runs: ResearchRunDetail[];
   brief: ResearchBrief | null;
+  threads: ResearchThread[];
+  queue: ResearchQueueItem[];
   error: string | null;
 }> {
   try {
-    const runs = await api.listResearchRuns(30);
+    const [runs, threads, queue] = await Promise.all([
+      api.listResearchRuns(30),
+      api.listResearchThreads(20).catch(() => [] as ResearchThread[]),
+      api.listResearchQueue().catch(() => [] as ResearchQueueItem[]),
+    ]);
     if (runs.length === 0) {
-      return { runs, brief: null, error: null };
+      return { runs, brief: null, threads, queue, error: null };
     }
     const latest = runs[0];
     try {
@@ -32,6 +45,8 @@ async function loadHomeData(): Promise<{
       return {
         runs,
         brief: { ...brief, counts: normalizeCounts(brief.counts) },
+        threads,
+        queue,
         error: null,
       };
     } catch {
@@ -55,6 +70,8 @@ async function loadHomeData(): Promise<{
           learning_loops: [],
           opportunities: [],
         },
+        threads,
+        queue,
         error: null,
       };
     }
@@ -62,6 +79,8 @@ async function loadHomeData(): Promise<{
     return {
       runs: [],
       brief: null,
+      threads: [],
+      queue: [],
       error:
         e instanceof Error
           ? e.message
@@ -129,7 +148,7 @@ function outcomeEntries(
 }
 
 export default async function HomePage() {
-  const { runs, brief, error } = await loadHomeData();
+  const { runs, brief, threads, queue, error } = await loadHomeData();
   const observations = brief?.market_observations?.length
     ? brief.market_observations
     : (brief?.what_the_ai_found ?? []).map((statement, i) => ({
@@ -153,6 +172,7 @@ export default async function HomePage() {
   const outcomes = outcomeEntries(brief?.research_outcomes);
   const learningLoops = brief?.learning_loops ?? [];
   const whatNext = brief?.what_happens_next;
+  const autonomous = brief?.autonomous_research;
 
   return (
     <div className="space-y-12">
@@ -207,6 +227,37 @@ export default async function HomePage() {
                 <p className="max-w-3xl text-base leading-relaxed text-ink-100">
                   {brief.executive_summary || brief.headline}
                 </p>
+              </section>
+            ) : null}
+
+            {autonomous ? (
+              <section className="space-y-3 border-t border-ink-800 pt-6">
+                <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+                  New Market Research vs Follow-Up Research
+                </h2>
+                <p className="max-w-3xl text-sm leading-relaxed text-ink-300">
+                  {autonomous.summary}
+                </p>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1 text-xs text-ink-400">
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-ink-500">
+                      New market research
+                    </div>
+                    <div>{autonomous.new_assets_scanned} assets scanned</div>
+                    <div>{autonomous.new_opportunities} opportunities</div>
+                    <div>{autonomous.new_hypotheses} new hypotheses</div>
+                    <div>{autonomous.new_experiments_completed} experiments completed</div>
+                  </div>
+                  <div className="space-y-1 text-xs text-ink-400">
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-ink-500">
+                      Follow-up research
+                    </div>
+                    <div>{autonomous.followups_considered} considered</div>
+                    <div>{autonomous.followups_completed} completed</div>
+                    <div>{autonomous.followups_deferred} deferred</div>
+                    <div>{autonomous.followups_failed} failed</div>
+                  </div>
+                </div>
               </section>
             ) : null}
 
@@ -270,6 +321,8 @@ export default async function HomePage() {
 
             {/* What happens next */}
             {whatNext ? <WhatHappensNextSection next={whatNext} /> : null}
+
+            <ResearchThreadsPanel threads={threads} queue={queue} />
 
             {/* 5. Run Summary (operational) */}
             <RunSummary runId={brief.research_run_id} counts={brief.counts} />

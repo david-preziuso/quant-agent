@@ -179,12 +179,26 @@ The completed daily brief separates **research conclusions** from **pipeline ope
 
 1. **Executive Research Summary** — insight-first narrative  
 2. **What the AI Learned** — conclusions from completed experiments only (no UUIDs / run logs)  
-3. **Recommended Next Research** — structured follow-ups (`PROPOSED`; not auto-executed)  
+3. **Recommended Next Research** — structured follow-ups (`PROPOSED`; selected into the queue for a *future* cycle)  
 4. **Top Research Opportunities** — Research Opportunity Score = unusualness / information richness, **not** expected return  
 5. **Run Summary** — operational counts  
 6. **Detailed pipeline outcomes** — drill-downs  
 
-Follow-up recommendations are stored in `research_recommendations` with lineage to the source run, opportunity, hypothesis, and critic evaluation. They default to `PROPOSED` and are never automatically queued or executed in this release.
+### Controlled autonomous follow-up research
+
+After recommendations are generated, a **Follow-Up Selection** step may `QUEUE`, `DEFER`, or `DISMISS` each item using priority, opportunity score, classification, memory similarity, and guardrails. Queued items are **not** executed in the same run.
+
+The **5:00 PM ET scheduled cycle** drains up to `MAX_FOLLOWUPS_PER_DAILY_RUN` queue items first (as generation+1 child hypotheses with full validation/memory/critic), then runs normal market research, then selects new follow-ups for tomorrow.
+
+| Setting | Default |
+|---------|---------|
+| `AUTONOMOUS_FOLLOWUPS_ENABLED` | `true` |
+| `MAX_FOLLOWUPS_PER_DAILY_RUN` | `3` |
+| `MAX_RESEARCH_GENERATION_DEPTH` | `3` |
+| `MAX_QUEUED_RESEARCH_ITEMS` | `20` |
+| `MIN_FOLLOWUP_PRIORITY` | `MEDIUM` |
+
+Manual runs default to **not** processing the queue unless `process_followups: true` is set on create. Humans can still queue/dismiss recommendations and cancel queue items via the API/UI.
 
 ### Automatic daily schedule (5:00 PM ET)
 

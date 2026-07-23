@@ -200,7 +200,18 @@ export type RecommendationStatus =
   | "APPROVED"
   | "QUEUED"
   | "COMPLETED"
-  | "DISMISSED";
+  | "DISMISSED"
+  | "DEFERRED";
+
+export type QueueItemStatus =
+  | "QUEUED"
+  | "RUNNING"
+  | "COMPLETED"
+  | "FAILED"
+  | "DEFERRED"
+  | "CANCELLED";
+
+export type ResearchThreadStatus = "ACTIVE" | "EXHAUSTED" | "PROMISING" | "CLOSED";
 
 export interface MarketObservation {
   opportunity_id: string;
@@ -240,6 +251,49 @@ export interface RecommendedResearch {
   status: RecommendationStatus;
   grounded_metrics: Record<string, number>;
   source_classification: EvaluationStatus | null;
+  selection_decision?: string | null;
+  selection_reason?: string | null;
+  research_thread_id?: string | null;
+  child_hypothesis_id?: string | null;
+  deferred_reason?: string | null;
+}
+
+export interface ResearchQueueItem {
+  queue_item_id: string;
+  recommendation_id: string;
+  source_research_run_id: string;
+  executing_research_run_id?: string | null;
+  source_opportunity_id?: string | null;
+  parent_hypothesis_id?: string | null;
+  root_hypothesis_id?: string | null;
+  research_thread_id?: string | null;
+  research_generation: number;
+  priority: OpportunityPriority;
+  status: QueueItemStatus;
+  selection_reason: string;
+  queued_at?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  child_hypothesis_id?: string | null;
+  error?: string | null;
+}
+
+export interface ResearchThread {
+  research_thread_id: string;
+  root_hypothesis_id: string;
+  source_opportunity_id?: string | null;
+  source_research_run_id?: string | null;
+  symbol?: string | null;
+  title: string;
+  research_opportunity_score?: number | null;
+  status: ResearchThreadStatus;
+  current_generation: number;
+  experiment_count: number;
+  latest_classification?: EvaluationStatus | string | null;
+  latest_learning?: string | null;
+  next_queued_title?: string | null;
+  created_at?: string | null;
+  latest_activity_at?: string | null;
 }
 
 export interface LearningLoopStep {
@@ -260,7 +314,20 @@ export interface WhatHappensNext {
   proposed_count: number;
   queued_count: number;
   awaiting_results_count: number;
+  deferred_count?: number;
   highest_priority_title: string | null;
+  summary: string;
+}
+
+export interface AutonomousResearchSummary {
+  new_assets_scanned: number;
+  new_opportunities: number;
+  new_hypotheses: number;
+  new_experiments_completed: number;
+  followups_considered: number;
+  followups_completed: number;
+  followups_deferred: number;
+  followups_failed: number;
   summary: string;
 }
 
@@ -282,6 +349,7 @@ export interface ResearchBrief {
   brief_opportunities?: BriefOpportunity[];
   learning_loops?: ResearchLearningLoop[];
   what_happens_next?: WhatHappensNext | null;
+  autonomous_research?: AutonomousResearchSummary | null;
   opportunities?: ResearchOpportunity[];
   funnel?: ResearchRunCounts | null;
 }

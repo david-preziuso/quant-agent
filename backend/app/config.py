@@ -48,6 +48,32 @@ class Settings(BaseSettings):
         default="./exports",
         validation_alias=AliasChoices("EXPORT_DIR"),
     )
+    autonomous_followups_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("AUTONOMOUS_FOLLOWUPS_ENABLED"),
+    )
+    max_followups_per_daily_run: int = Field(
+        default=3,
+        ge=0,
+        le=20,
+        validation_alias=AliasChoices("MAX_FOLLOWUPS_PER_DAILY_RUN"),
+    )
+    max_research_generation_depth: int = Field(
+        default=3,
+        ge=0,
+        le=10,
+        validation_alias=AliasChoices("MAX_RESEARCH_GENERATION_DEPTH"),
+    )
+    max_queued_research_items: int = Field(
+        default=20,
+        ge=0,
+        le=200,
+        validation_alias=AliasChoices("MAX_QUEUED_RESEARCH_ITEMS"),
+    )
+    min_followup_priority: str = Field(
+        default="MEDIUM",
+        validation_alias=AliasChoices("MIN_FOLLOWUP_PRIORITY"),
+    )
 
     # Backward-compatible attribute aliases used by older call sites
     @property

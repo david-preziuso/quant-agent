@@ -8,6 +8,7 @@ from app.api.routes import (
     hypotheses,
     opportunities,
     reports,
+    research_queue,
     research_runs,
     scheduler,
 )
@@ -20,3 +21,4 @@ api_router.include_router(opportunities.router)
 api_router.include_router(hypotheses.router)
 api_router.include_router(reports.router)
 api_router.include_router(scheduler.router)
+api_router.include_router(research_queue.router)

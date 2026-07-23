@@ -23,6 +23,27 @@ from app.schemas.domain import (
 logger = get_logger(__name__)
 
 
+async def followup_intake_node(state: GraphState, session: AsyncSession) -> GraphState:
+    """Drain eligible queued follow-ups into child hypotheses (future-cycle only)."""
+    run_id = UUID(state["research_run_id"])
+    from app.services.followup.intake import intake_followups_for_run
+
+    result = await intake_followups_for_run(
+        session,
+        research_run_id=run_id,
+        process_followups=bool(state.get("process_followups")),
+    )
+    return {
+        "followup_hypotheses": result["followup_hypotheses"],
+        "followup_queue_ids": result["followup_queue_ids"],
+        "followup_stats": {
+            "considered": result["followups_considered"],
+            "started": result["followups_started"],
+            "failed": result["followups_failed"],
+        },
+    }
+
+
 async def _set_hypothesis_outcome(
     session: AsyncSession,
     hypothesis_id: UUID | str,
@@ -163,10 +184,23 @@ async def hypothesis_node(state: GraphState, session: AsyncSession) -> GraphStat
     run_id = UUID(state["research_run_id"])
     await update_run_state(session, run_id, ResearchRunState.HYPOTHESES_GENERATED)
 
+    followups = list(state.get("followup_hypotheses") or [])
+    has_market_signal = bool(state.get("anomalies") or state.get("opportunities"))
+
     async def work() -> dict[str, Any]:
         from app.agents.hypothesis import HypothesisGenerationAgent
         from app.schemas.agents import HypothesisRequest
-        from app.schemas.domain import MarketAnomaly, ResearchOpportunity
+        from app.schemas.domain import MarketAnomaly, ResearchOpportunity, ResearchType
+
+        if not has_market_signal:
+            return {
+                "hypotheses": [],
+                "output_summary": {
+                    "hypotheses_generated": 0,
+                    "followups_merged": len(followups),
+                },
+                "decision": f"No new market hypotheses; {len(followups)} follow-ups ready",
+            }
 
         anomalies = [
             MarketAnomaly.model_validate(a) for a in (state.get("anomalies") or [])
@@ -187,33 +221,45 @@ async def hypothesis_node(state: GraphState, session: AsyncSession) -> GraphStat
             persist=True,
         )
         hypotheses = [h.model_dump(mode="json") for h in batch.hypotheses]
+        for h in hypotheses:
+            h.setdefault("research_type", ResearchType.NEW.value)
         return {
             "hypotheses": hypotheses,
             "output_summary": {
                 "hypotheses_generated": len(hypotheses),
                 "types": [h.get("hypothesis_type") for h in hypotheses],
                 "from_opportunities": len(opportunities),
+                "followups_merged": len(followups),
             },
-            "decision": f"Generated {len(hypotheses)} hypotheses",
+            "decision": (
+                f"Generated {len(hypotheses)} new hypotheses; "
+                f"merged {len(followups)} follow-ups"
+            ),
         }
 
-    result = await _run_with_retries(
-        session,
-        run_id,
-        "HypothesisGenerationAgent",
-        {
-            "anomaly_count": len(state.get("anomalies") or []),
-            "opportunity_count": len(state.get("opportunities") or []),
-        },
-        work,
-    )
+    if has_market_signal:
+        result = await _run_with_retries(
+            session,
+            run_id,
+            "HypothesisGenerationAgent",
+            {
+                "anomaly_count": len(state.get("anomalies") or []),
+                "opportunity_count": len(state.get("opportunities") or []),
+            },
+            work,
+        )
+        new_hyps = result["hypotheses"]
+    else:
+        new_hyps = []
+
+    merged = list(new_hyps) + list(followups)
     counts = dict(state.get("counts") or {})
-    counts["hypotheses_generated"] = len(result["hypotheses"])
+    counts["hypotheses_generated"] = len(merged)
     await update_run_state(session, run_id, ResearchRunState.HYPOTHESES_GENERATED, counts=counts)
     return {
         "state": ResearchRunState.HYPOTHESES_GENERATED.value,
-        "hypotheses": result["hypotheses"],
-        "active_hypothesis_ids": [h["hypothesis_id"] for h in result["hypotheses"]],
+        "hypotheses": merged,
+        "active_hypothesis_ids": [h["hypothesis_id"] for h in merged],
         "counts": counts,
     }
 
@@ -801,11 +847,61 @@ async def complete_node(state: GraphState, session: AsyncSession) -> GraphState:
         research_run_id=str(run_id),
         counts=state.get("counts"),
     )
-    # Post-run: persist structured follow-up recommendations (never auto-execute)
+
+    # Mark running follow-up queue items completed (or leave FAILED if already marked)
+    try:
+        from app.db.models import ResearchQueueRecord
+        from app.services.followup import queue as queue_svc
+        from app.services.followup.threads import refresh_thread_stats
+        from sqlalchemy import select
+
+        qids = [UUID(x) for x in (state.get("followup_queue_ids") or [])]
+        for qid in qids:
+            row = await session.get(ResearchQueueRecord, qid)
+            if row and row.status == "RUNNING":
+                await queue_svc.mark_completed(session, row)
+                if row.research_thread_id:
+                    await refresh_thread_stats(session, row.research_thread_id)
+                from datetime import datetime, timezone
+                from uuid import uuid4
+
+                from app.db.models import AgentActivity
+
+                now = datetime.now(timezone.utc)
+                session.add(
+                    AgentActivity(
+                        id=uuid4(),
+                        research_run_id=run_id,
+                        agent_name="FollowUpIntakeAgent",
+                        status=AgentActivityStatus.SUCCEEDED.value,
+                        input_summary={
+                            "event": "FOLLOWUP_COMPLETED",
+                            "queue_item_id": str(qid),
+                        },
+                        output_summary={
+                            "child_hypothesis_id": str(row.child_hypothesis_id)
+                            if row.child_hypothesis_id
+                            else None
+                        },
+                        decision="COMPLETED",
+                        started_at=now,
+                        completed_at=now,
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception(
+            "followup_complete_bookkeeping_failed",
+            research_run_id=str(run_id),
+            error=str(exc),
+        )
+
+    # Persist recommendations then select/queue for a *future* cycle
     try:
         from app.services.brief import assemble_research_brief
+        from app.services.followup import select_and_queue_followups
 
         await assemble_research_brief(session, run_id, persist_recommendations=True)
+        await select_and_queue_followups(session, run_id)
     except Exception as exc:  # noqa: BLE001
         logger.exception(
             "brief_recommendations_after_complete_failed",

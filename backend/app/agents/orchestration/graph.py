@@ -12,6 +12,7 @@ from app.agents.orchestration.nodes import (
     complete_node,
     critic_node,
     fail_node,
+    followup_intake_node,
     hypothesis_node,
     memory_node,
     monitoring_node,
@@ -27,6 +28,9 @@ logger = get_logger(__name__)
 
 def build_research_graph(session: AsyncSession):
     """Compile the research workflow state machine with DB-bound nodes."""
+
+    async def followup_intake(state: GraphState) -> GraphState:
+        return await followup_intake_node(state, session)
 
     async def monitoring(state: GraphState) -> GraphState:
         return await monitoring_node(state, session)
@@ -61,10 +65,10 @@ def build_research_graph(session: AsyncSession):
     def route_after_monitoring(state: GraphState) -> str:
         if state.get("error"):
             return "fail"
-        if not state.get("anomalies"):
-            # No opportunities — still complete cleanly with empty findings
-            return "complete"
-        return "hypothesis"
+        # Continue if new market signals OR queued follow-ups were started
+        if state.get("anomalies") or state.get("followup_hypotheses"):
+            return "hypothesis"
+        return "complete"
 
     def route_after_hypothesis(state: GraphState) -> str:
         if state.get("error"):
@@ -88,6 +92,7 @@ def build_research_graph(session: AsyncSession):
         return "planning"
 
     graph = StateGraph(GraphState)
+    graph.add_node("followup_intake", followup_intake)
     graph.add_node("monitoring", monitoring)
     graph.add_node("hypothesis", hypothesis)
     graph.add_node("memory", memory)
@@ -99,7 +104,8 @@ def build_research_graph(session: AsyncSession):
     graph.add_node("complete", complete)
     graph.add_node("fail", fail)
 
-    graph.add_edge(START, "monitoring")
+    graph.add_edge(START, "followup_intake")
+    graph.add_edge("followup_intake", "monitoring")
     graph.add_conditional_edges(
         "monitoring",
         route_after_monitoring,
@@ -138,6 +144,7 @@ async def run_research_cycle(
     universe: list[str],
     lookback_days: int,
     max_hypotheses: int,
+    process_followups: bool = False,
 ) -> GraphState:
     """Execute the full orchestration graph for one research run."""
     compiled = build_research_graph(session)
@@ -147,12 +154,14 @@ async def run_research_cycle(
         universe=universe,
         lookback_days=lookback_days,
         max_hypotheses=max_hypotheses,
+        process_followups=process_followups,
     )
     logger.info(
         "research_cycle_started",
         research_run_id=str(research_run_id),
         trigger=trigger,
         universe_size=len(universe),
+        process_followups=process_followups,
     )
     try:
         final_state: GraphState = await compiled.ainvoke(initial)

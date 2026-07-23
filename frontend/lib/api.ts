@@ -11,8 +11,10 @@ import type {
   ResearchBrief,
   ResearchExportResponse,
   ResearchOpportunity,
+  ResearchQueueItem,
   ResearchReport,
   ResearchRunDetail,
+  ResearchThread,
   SchedulerStatus,
 } from "./types";
 
@@ -182,5 +184,30 @@ export const api = {
 
   getSchedulerStatus(): Promise<SchedulerStatus> {
     return request("/api/v1/scheduler/status");
+  },
+
+  listResearchQueue(status?: string): Promise<ResearchQueueItem[]> {
+    const q = status ? `?status=${encodeURIComponent(status)}` : "";
+    return request(`/api/v1/research-queue${q}`);
+  },
+
+  cancelQueueItem(id: string): Promise<ResearchQueueItem> {
+    return request(`/api/v1/research-queue/${id}/cancel`, { method: "POST" });
+  },
+
+  queueRecommendation(id: string): Promise<{ status: string }> {
+    return request(`/api/v1/recommendations/${id}/queue`, { method: "POST" });
+  },
+
+  dismissRecommendation(id: string): Promise<{ status: string }> {
+    return request(`/api/v1/recommendations/${id}/dismiss`, { method: "POST" });
+  },
+
+  listResearchThreads(limit = 50): Promise<ResearchThread[]> {
+    return request(`/api/v1/research-threads?limit=${limit}`);
+  },
+
+  getResearchThread(id: string): Promise<ResearchThread> {
+    return request(`/api/v1/research-threads/${id}`);
   },
 };

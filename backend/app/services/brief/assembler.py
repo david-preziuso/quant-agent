@@ -83,6 +83,7 @@ def _build_outcomes(
 def _what_happens_next(recommendations: list) -> WhatHappensNext:
     proposed = [r for r in recommendations if r.status == RecommendationStatus.PROPOSED]
     queued = [r for r in recommendations if r.status == RecommendationStatus.QUEUED]
+    deferred = [r for r in recommendations if r.status == RecommendationStatus.DEFERRED]
     awaiting = [
         r
         for r in recommendations
@@ -90,19 +91,21 @@ def _what_happens_next(recommendations: list) -> WhatHappensNext:
     ]
     priority_order = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
     top = None
-    if proposed:
+    candidates = queued or proposed
+    if candidates:
         top = sorted(
-            proposed,
+            candidates,
             key=lambda r: (priority_order.get(r.priority.value, 9), r.title),
         )[0]
 
     summary = (
         f"{len(proposed)} follow-up experiment{'s' if len(proposed) != 1 else ''} proposed · "
         f"{len(queued)} currently queued · "
+        f"{len(deferred)} deferred · "
         f"{len(awaiting)} awaiting results"
     )
     if top:
-        summary += f". Highest-priority proposed experiment: “{top.research_question}”"
+        summary += f". Highest-priority next experiment: “{top.research_question}”"
     else:
         summary += ". No follow-up experiments are queued for automatic execution."
 
@@ -110,6 +113,7 @@ def _what_happens_next(recommendations: list) -> WhatHappensNext:
         proposed_count=len(proposed),
         queued_count=len(queued),
         awaiting_results_count=len(awaiting),
+        deferred_count=len(deferred),
         highest_priority_title=top.research_question if top else None,
         summary=summary,
     )
@@ -337,6 +341,38 @@ async def assemble_research_brief(
             HypothesisPipelineOutcome.INSUFFICIENT_EVIDENCE.value,
         }
     )
+    followup_count = sum(
+        1
+        for row in hyp_rows
+        if (row.payload or {}).get("research_type") == "FOLLOW_UP"
+        or int(row.research_generation or 0) > 0
+    )
+    new_completed = max(0, completed - followup_count)
+    followup_stats = (run.metadata_ or {}).get("followup_stats") or {}
+    from app.schemas.domain import AutonomousResearchSummary
+
+    autonomous = AutonomousResearchSummary(
+        new_assets_scanned=counts.assets_analyzed,
+        new_opportunities=counts.opportunities_identified,
+        new_hypotheses=max(0, counts.hypotheses_generated - followup_count),
+        new_experiments_completed=new_completed,
+        followups_considered=int(followup_stats.get("considered") or 0),
+        followups_completed=int(followup_stats.get("started") or followup_count),
+        followups_deferred=sum(
+            1 for r in recommendations if r.status == RecommendationStatus.DEFERRED
+        ),
+        followups_failed=int(followup_stats.get("failed") or 0),
+        summary=(
+            f"New market research: {counts.assets_analyzed} assets scanned, "
+            f"{counts.opportunities_identified} opportunities, "
+            f"{max(0, counts.hypotheses_generated - followup_count)} new hypotheses, "
+            f"{new_completed} new experiments completed. "
+            f"Follow-up research: {int(followup_stats.get('considered') or 0)} considered, "
+            f"{int(followup_stats.get('started') or followup_count)} completed, "
+            f"{sum(1 for r in recommendations if r.status == RecommendationStatus.DEFERRED)} deferred."
+        ),
+    )
+
     headline = (
         f"{len(observations)} notable market observation"
         f"{'s' if len(observations) != 1 else ''} · "
@@ -362,6 +398,7 @@ async def assemble_research_brief(
         brief_opportunities=brief_opportunities,
         learning_loops=learning_loops,
         what_happens_next=what_next,
+        autonomous_research=autonomous,
         opportunities=opportunities,
         funnel=counts if isinstance(counts, ResearchRunCounts) else ResearchRunCounts.model_validate(counts),
     )

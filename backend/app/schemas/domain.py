@@ -104,6 +104,34 @@ class RecommendationStatus(StrEnum):
     QUEUED = "QUEUED"
     COMPLETED = "COMPLETED"
     DISMISSED = "DISMISSED"
+    DEFERRED = "DEFERRED"
+
+
+class QueueItemStatus(StrEnum):
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    DEFERRED = "DEFERRED"
+    CANCELLED = "CANCELLED"
+
+
+class ResearchThreadStatus(StrEnum):
+    ACTIVE = "ACTIVE"
+    EXHAUSTED = "EXHAUSTED"
+    PROMISING = "PROMISING"
+    CLOSED = "CLOSED"
+
+
+class FollowUpDecision(StrEnum):
+    QUEUED = "QUEUED"
+    DEFERRED = "DEFERRED"
+    DISMISSED = "DISMISSED"
+
+
+class ResearchType(StrEnum):
+    NEW = "NEW"
+    FOLLOW_UP = "FOLLOW_UP"
 
 
 class OpportunityResearchStatus(StrEnum):
@@ -425,6 +453,55 @@ class RecommendedResearch(BaseModel):
     status: RecommendationStatus = RecommendationStatus.PROPOSED
     grounded_metrics: dict[str, float] = Field(default_factory=dict)
     source_classification: EvaluationStatus | None = None
+    selection_decision: FollowUpDecision | None = None
+    selection_reason: str | None = None
+    research_thread_id: UUID | None = None
+    child_hypothesis_id: UUID | None = None
+    deferred_reason: str | None = None
+
+
+class ResearchQueueItem(BaseModel):
+    queue_item_id: UUID = Field(default_factory=uuid4)
+    recommendation_id: UUID
+    source_research_run_id: UUID
+    executing_research_run_id: UUID | None = None
+    source_opportunity_id: UUID | None = None
+    parent_hypothesis_id: UUID | None = None
+    root_hypothesis_id: UUID | None = None
+    research_thread_id: UUID | None = None
+    research_generation: int = 0
+    priority: OpportunityPriority = OpportunityPriority.MEDIUM
+    status: QueueItemStatus = QueueItemStatus.QUEUED
+    selection_reason: str = ""
+    queued_at: datetime | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    child_hypothesis_id: UUID | None = None
+    error: str | None = None
+
+
+class ResearchThread(BaseModel):
+    research_thread_id: UUID = Field(default_factory=uuid4)
+    root_hypothesis_id: UUID
+    source_opportunity_id: UUID | None = None
+    source_research_run_id: UUID | None = None
+    symbol: str | None = None
+    title: str = ""
+    research_opportunity_score: int | None = None
+    status: ResearchThreadStatus = ResearchThreadStatus.ACTIVE
+    current_generation: int = 0
+    experiment_count: int = 0
+    latest_classification: EvaluationStatus | None = None
+    latest_learning: str | None = None
+    next_queued_title: str | None = None
+    created_at: datetime | None = None
+    latest_activity_at: datetime | None = None
+
+
+class FollowUpSelectionResult(BaseModel):
+    decision: FollowUpDecision
+    reason: str
+    priority: OpportunityPriority = OpportunityPriority.MEDIUM
 
 
 class MarketObservation(BaseModel):
@@ -481,5 +558,20 @@ class WhatHappensNext(BaseModel):
     proposed_count: int = 0
     queued_count: int = 0
     awaiting_results_count: int = 0
+    deferred_count: int = 0
     highest_priority_title: str | None = None
+    summary: str = ""
+
+
+class AutonomousResearchSummary(BaseModel):
+    """Brief split between new market research and follow-up research."""
+
+    new_assets_scanned: int = 0
+    new_opportunities: int = 0
+    new_hypotheses: int = 0
+    new_experiments_completed: int = 0
+    followups_considered: int = 0
+    followups_completed: int = 0
+    followups_deferred: int = 0
+    followups_failed: int = 0
     summary: str = ""

@@ -326,6 +326,77 @@ class ResearchRecommendation(Base):
     grounded_metrics: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     source_classification: Mapped[str | None] = mapped_column(String(64), nullable=True)
     payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    selection_decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    selection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deferred_reason: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    research_thread_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True, index=True
+    )
+    child_hypothesis_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class ResearchThreadRecord(Base):
+    __tablename__ = "research_threads"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    root_hypothesis_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False, index=True
+    )
+    source_opportunity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    source_research_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("research_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    symbol: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    title: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    research_opportunity_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="ACTIVE", index=True)
+    current_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    experiment_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    latest_classification: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    latest_learning: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_queued_title: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    latest_activity_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class ResearchQueueRecord(Base):
+    __tablename__ = "research_queue"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    recommendation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("research_recommendations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    source_research_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), index=True
+    )
+    executing_research_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("research_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    source_opportunity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    parent_hypothesis_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    root_hypothesis_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    research_thread_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("research_threads.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    research_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    priority: Mapped[str] = mapped_column(String(16), nullable=False, default="MEDIUM")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="QUEUED", index=True)
+    selection_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    child_hypothesis_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    queued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)

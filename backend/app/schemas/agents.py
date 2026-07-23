@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.schemas.domain import (
     AgentActivityEvent,
+    AutonomousResearchSummary,
     BacktestResult,
     BriefOpportunity,
     EvaluationResult,
@@ -140,6 +141,13 @@ class CreateResearchRunRequest(BaseModel):
     universe: list[str] | None = None
     lookback_days: int | None = Field(default=None, ge=5, le=756)
     max_hypotheses: int = Field(default=5, ge=1, le=20)
+    process_followups: bool | None = Field(
+        default=None,
+        description=(
+            "When true, drain eligible queued follow-ups at the start of this run. "
+            "Defaults to true for SCHEDULED runs and false for MANUAL runs."
+        ),
+    )
 
 
 class CreateResearchRunResponse(BaseModel):
@@ -170,6 +178,7 @@ class ResearchBrief(BaseModel):
     brief_opportunities: list[BriefOpportunity] = Field(default_factory=list)
     learning_loops: list[ResearchLearningLoop] = Field(default_factory=list)
     what_happens_next: WhatHappensNext | None = None
+    autonomous_research: AutonomousResearchSummary | None = None
     opportunities: list[ResearchOpportunity] = Field(default_factory=list)
     funnel: ResearchRunCounts | None = None
 

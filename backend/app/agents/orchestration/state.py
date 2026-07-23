@@ -25,6 +25,7 @@ class GraphState(TypedDict, total=False):
     universe: list[str]
     lookback_days: int
     max_hypotheses: int
+    process_followups: bool
     error: str | None
     retry_counts: Annotated[dict[str, int], merge_dicts]
 
@@ -32,6 +33,9 @@ class GraphState(TypedDict, total=False):
     opportunities: Annotated[list[dict[str, Any]], extend_list]
     # Overwrite (not extend) so validation can replace regenerated hypotheses
     hypotheses: list[dict[str, Any]]
+    followup_hypotheses: list[dict[str, Any]]
+    followup_queue_ids: list[str]
+    followup_stats: dict[str, Any]
     memory_decisions: Annotated[list[dict[str, Any]], extend_list]
     plans: Annotated[list[dict[str, Any]], extend_list]
     backtest_results: Annotated[list[dict[str, Any]], extend_list]
@@ -49,6 +53,7 @@ def initial_graph_state(
     universe: list[str],
     lookback_days: int,
     max_hypotheses: int,
+    process_followups: bool = False,
 ) -> GraphState:
     return GraphState(
         research_run_id=str(research_run_id),
@@ -57,11 +62,15 @@ def initial_graph_state(
         universe=universe,
         lookback_days=lookback_days,
         max_hypotheses=max_hypotheses,
+        process_followups=process_followups,
         error=None,
         retry_counts={},
         anomalies=[],
         opportunities=[],
         hypotheses=[],
+        followup_hypotheses=[],
+        followup_queue_ids=[],
+        followup_stats={},
         memory_decisions=[],
         plans=[],
         backtest_results=[],

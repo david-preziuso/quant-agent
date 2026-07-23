@@ -31,6 +31,9 @@ async def create_research_run(
     universe_cfg = load_universe()
     symbols = request.universe or list(universe_cfg["symbols"])
     lookback = request.lookback_days or int(universe_cfg.get("lookback_days", 252))
+    process_followups = request.process_followups
+    if process_followups is None:
+        process_followups = request.trigger == ResearchTrigger.SCHEDULED
 
     run = ResearchRun(
         trigger=request.trigger.value,
@@ -40,6 +43,7 @@ async def create_research_run(
             "lookback_days": lookback,
             "max_hypotheses": request.max_hypotheses,
             "benchmark": universe_cfg.get("benchmark", "SPY"),
+            "process_followups": bool(process_followups),
         },
         counts=ResearchRunCounts().model_dump(),
         ranked_finding_ids=[],
@@ -47,7 +51,12 @@ async def create_research_run(
     )
     session.add(run)
     await session.flush()
-    logger.info("research_run_created", research_run_id=str(run.id), trigger=run.trigger)
+    logger.info(
+        "research_run_created",
+        research_run_id=str(run.id),
+        trigger=run.trigger,
+        process_followups=bool(process_followups),
+    )
     return run
 
 
@@ -60,6 +69,7 @@ async def execute_research_run(session: AsyncSession, run_id: UUID) -> ResearchR
     universe = meta.get("universe") or get_universe_symbols()
     lookback_days = int(meta.get("lookback_days", 252))
     max_hypotheses = int(meta.get("max_hypotheses", 5))
+    process_followups = bool(meta.get("process_followups", False))
 
     final = await run_research_cycle(
         session,
@@ -68,6 +78,7 @@ async def execute_research_run(session: AsyncSession, run_id: UUID) -> ResearchR
         universe=universe,
         lookback_days=lookback_days,
         max_hypotheses=max_hypotheses,
+        process_followups=process_followups,
     )
 
     # Refresh after graph updates
@@ -76,6 +87,11 @@ async def execute_research_run(session: AsyncSession, run_id: UUID) -> ResearchR
         run.counts = final["counts"]
     if final.get("ranked_finding_ids") is not None:
         run.ranked_finding_ids = final["ranked_finding_ids"]
+    # Persist follow-up stats for brief reconstruction
+    meta = dict(run.metadata_ or {})
+    if final.get("followup_stats"):
+        meta["followup_stats"] = final["followup_stats"]
+    run.metadata_ = meta
     await session.flush()
     return run
 

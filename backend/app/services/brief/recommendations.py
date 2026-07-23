@@ -158,6 +158,14 @@ def recommendation_from_row(row: ResearchRecommendation) -> RecommendedResearch:
             classification = EvaluationStatus(row.source_classification)
         except ValueError:
             classification = None
+    decision = None
+    if getattr(row, "selection_decision", None):
+        try:
+            from app.schemas.domain import FollowUpDecision
+
+            decision = FollowUpDecision(row.selection_decision)
+        except ValueError:
+            decision = None
     return RecommendedResearch(
         recommendation_id=row.id,
         research_run_id=row.research_run_id,
@@ -172,6 +180,11 @@ def recommendation_from_row(row: ResearchRecommendation) -> RecommendedResearch:
         status=status,
         grounded_metrics=dict(row.grounded_metrics or payload.get("grounded_metrics") or {}),
         source_classification=classification,
+        selection_decision=decision,
+        selection_reason=getattr(row, "selection_reason", None),
+        research_thread_id=getattr(row, "research_thread_id", None),
+        child_hypothesis_id=getattr(row, "child_hypothesis_id", None),
+        deferred_reason=getattr(row, "deferred_reason", None),
     )
 
 
