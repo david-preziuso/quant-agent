@@ -65,7 +65,7 @@ pytest
 | 3 — Hypothesis Generation (LLM) | Complete |
 | 4 — Research Planning | Complete |
 | 5 — Backtesting Engine | Complete |
-| 6 — Critic Agent | Planned |
+| 6 — Critic Agent | Complete |
 | 7 — Research Memory | Planned |
 | 8 — Reporting | Planned |
 | 9 — Scheduled cycles | Planned |

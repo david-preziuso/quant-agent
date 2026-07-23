@@ -1,0 +1,252 @@
+"""Evaluation / Critic Agent — deterministic rules with optional LLM critique."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import EvaluationRecord
+from app.logging_config import get_logger
+from app.schemas.agents import CriticRequest
+from app.schemas.domain import (
+    BacktestResult,
+    EvaluationResult,
+    EvaluationStatus,
+    Hypothesis,
+    PerformanceMetrics,
+    ResearchPlan,
+)
+from app.services.llm import llm_available, structured_invoke
+
+logger = get_logger(__name__)
+PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "critic_v1.md"
+
+# Rule thresholds
+WEAK_SAMPLE_N = 20
+LARGE_DRAWDOWN = -0.25
+POOR_SHARPE = 0.3
+HIGH_TURNOVER_TRADES_PER_YEAR = 50.0
+
+# Score deductions per flag
+DEDUCTIONS = {
+    "WEAK_SAMPLE_SIZE": 25,
+    "LARGE_MAX_DRAWDOWN": 25,
+    "POOR_SHARPE": 20,
+    "HIGH_TURNOVER": 15,
+    "NEGATIVE_EXCESS_RETURN": 20,
+}
+
+
+class CriticLLMInsights(BaseModel):
+    """Qualitative critique only — score/status remain rule-driven."""
+
+    strengths: list[str] = Field(default_factory=list)
+    weaknesses: list[str] = Field(default_factory=list)
+    recommended_next_steps: list[str] = Field(default_factory=list)
+
+
+def _turnover_proxy(metrics: PerformanceMetrics, result: BacktestResult) -> float:
+    """Approximate annualized trade rate from equity curve length."""
+    n_days = max(len(result.equity_curve), 1)
+    return metrics.n_trades * 252.0 / n_days
+
+
+def apply_rule_checks(
+    metrics: PerformanceMetrics,
+    result: BacktestResult,
+) -> tuple[int, list[str], list[str], list[str], list[str]]:
+    """
+    Deterministic critic rules.
+
+    Returns (score, risk_flags, strengths, weaknesses, recommended_next_steps).
+    """
+    flags: list[str] = []
+    strengths: list[str] = []
+    weaknesses: list[str] = []
+    next_steps: list[str] = []
+
+    if metrics.n_trades < WEAK_SAMPLE_N:
+        flags.append("WEAK_SAMPLE_SIZE")
+        weaknesses.append(
+            f"Weak sample size: only {metrics.n_trades} trades (need ≥ {WEAK_SAMPLE_N})."
+        )
+        next_steps.append("Extend the backtest window or broaden the universe to gather more trades.")
+    else:
+        strengths.append(f"Adequate sample size ({metrics.n_trades} trades).")
+
+    if metrics.max_drawdown < LARGE_DRAWDOWN:
+        flags.append("LARGE_MAX_DRAWDOWN")
+        weaknesses.append(
+            f"Large max drawdown ({metrics.max_drawdown:.1%}; threshold {LARGE_DRAWDOWN:.0%})."
+        )
+        next_steps.append("Investigate risk controls (stops, position sizing) or regime filters.")
+    else:
+        strengths.append(f"Drawdown within tolerance ({metrics.max_drawdown:.1%}).")
+
+    if metrics.sharpe < POOR_SHARPE:
+        flags.append("POOR_SHARPE")
+        weaknesses.append(f"Poor Sharpe ratio ({metrics.sharpe:.2f}; threshold {POOR_SHARPE}).")
+        next_steps.append("Refine signal thresholds or account for costs before promoting further.")
+    else:
+        strengths.append(f"Acceptable Sharpe ({metrics.sharpe:.2f}).")
+
+    turnover = _turnover_proxy(metrics, result)
+    if turnover > HIGH_TURNOVER_TRADES_PER_YEAR:
+        flags.append("HIGH_TURNOVER")
+        weaknesses.append(
+            f"High turnover proxy (~{turnover:.0f} trades/year; threshold "
+            f"{HIGH_TURNOVER_TRADES_PER_YEAR:.0f})."
+        )
+        next_steps.append("Lengthen holding period or reduce re-entry frequency to cut turnover.")
+    else:
+        strengths.append(f"Turnover proxy acceptable (~{turnover:.0f} trades/year).")
+
+    if metrics.excess_return < 0:
+        flags.append("NEGATIVE_EXCESS_RETURN")
+        weaknesses.append(
+            f"Negative excess return vs benchmark ({metrics.excess_return:.1%})."
+        )
+        next_steps.append("Revisit the thesis or reject unless a clear regime subset improves results.")
+    else:
+        strengths.append(f"Positive excess return ({metrics.excess_return:.1%}).")
+
+    score = 100
+    for flag in flags:
+        score -= DEDUCTIONS.get(flag, 10)
+    score = max(0, min(100, score))
+
+    if not next_steps:
+        next_steps.append("Run walk-forward / out-of-sample validation before human review.")
+    else:
+        next_steps.append("Add walk-forward validation to stress-test stability.")
+
+    return score, flags, strengths, weaknesses, next_steps
+
+
+def status_from_score(score: int) -> EvaluationStatus:
+    if score < 40:
+        return EvaluationStatus.REJECTED
+    if score < 65:
+        return EvaluationStatus.NEEDS_MORE_RESEARCH
+    return EvaluationStatus.PROMISING
+
+
+def _merge_unique(base: list[str], extra: list[str]) -> list[str]:
+    seen = {x.strip().lower() for x in base}
+    out = list(base)
+    for item in extra:
+        key = item.strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
+
+
+def _load_prompt(
+    hypothesis: Hypothesis,
+    plan: ResearchPlan,
+    result: BacktestResult,
+    score: int,
+    status: EvaluationStatus,
+    flags: list[str],
+) -> tuple[str, str]:
+    raw = PROMPT_PATH.read_text()
+    backtest_summary = {
+        "result_id": str(result.result_id),
+        "hypothesis_id": str(result.hypothesis_id),
+        "plan_id": str(result.plan_id),
+        "metrics": result.metrics.model_dump(mode="json"),
+        "n_trades": result.metrics.n_trades,
+        "n_equity_points": len(result.equity_curve),
+    }
+    body = (
+        raw.replace("{{hypothesis_json}}", json.dumps(hypothesis.model_dump(mode="json"), indent=2))
+        .replace("{{plan_json}}", json.dumps(plan.model_dump(mode="json"), indent=2))
+        .replace("{{backtest_json}}", json.dumps(backtest_summary, indent=2))
+        .replace("{{rule_flags_json}}", json.dumps(flags))
+        .replace("{{validation_score}}", str(score))
+        .replace("{{status}}", status.value)
+    )
+    system = (
+        "You critique quantitative research experiments skeptically. "
+        "Prompt version: critic_v1."
+    )
+    return system, body
+
+
+class EvaluationCriticAgent:
+    """Score backtests with deterministic rules; optionally enrich via LLM."""
+
+    async def run(
+        self,
+        session: AsyncSession,
+        request: CriticRequest,
+        *,
+        research_run_id: UUID | None = None,
+        persist: bool = True,
+        force_fallback: bool = False,
+    ) -> EvaluationResult:
+        score, flags, strengths, weaknesses, next_steps = apply_rule_checks(
+            request.result.metrics,
+            request.result,
+        )
+        status = status_from_score(score)
+        used_llm = False
+
+        if not force_fallback and llm_available():
+            try:
+                system, user = _load_prompt(
+                    request.hypothesis,
+                    request.plan,
+                    request.result,
+                    score,
+                    status,
+                    flags,
+                )
+                insights = structured_invoke(CriticLLMInsights, system, user)
+                strengths = _merge_unique(strengths, insights.strengths)
+                weaknesses = _merge_unique(weaknesses, insights.weaknesses)
+                next_steps = _merge_unique(next_steps, insights.recommended_next_steps)
+                used_llm = True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("critic_llm_failed_rules_only", error=str(exc))
+
+        evaluation = EvaluationResult(
+            hypothesis_id=request.hypothesis.hypothesis_id,
+            validation_score=score,
+            status=status,
+            strengths=strengths,
+            weaknesses=weaknesses,
+            risk_flags=flags,
+            recommended_next_steps=next_steps,
+        )
+
+        logger.info(
+            "evaluation_complete",
+            hypothesis_id=str(evaluation.hypothesis_id),
+            score=score,
+            status=status.value,
+            risk_flags=flags,
+            used_llm=used_llm,
+        )
+
+        if persist and research_run_id is not None:
+            await self._persist(session, evaluation)
+
+        return evaluation
+
+    async def _persist(self, session: AsyncSession, evaluation: EvaluationResult) -> None:
+        session.add(
+            EvaluationRecord(
+                id=evaluation.evaluation_id,
+                hypothesis_id=evaluation.hypothesis_id,
+                validation_score=evaluation.validation_score,
+                status=evaluation.status.value,
+                payload=evaluation.model_dump(mode="json"),
+            )
+        )
+        await session.flush()

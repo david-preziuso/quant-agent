@@ -1,12 +1,9 @@
-"""Orchestration agent nodes.
-
-Phases 2–5 use real agents; memory/critic/reporting remain stubs until later phases.
-"""
+"""Orchestration agent nodes — full pipeline through reporting."""
 
 from __future__ import annotations
 
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -318,34 +315,44 @@ async def critic_node(state: GraphState, session: AsyncSession) -> GraphState:
     await update_run_state(session, run_id, ResearchRunState.EVALUATING)
 
     async def work() -> dict[str, Any]:
+        from app.agents.critic import EvaluationCriticAgent
+        from app.schemas.agents import CriticRequest
+        from app.schemas.domain import BacktestResult, Hypothesis, ResearchPlan
+
+        agent = EvaluationCriticAgent()
+        hyp_by_id = {
+            str(h["hypothesis_id"]): h for h in (state.get("hypotheses") or [])
+        }
+        plan_by_hid = {
+            str(p["hypothesis_id"]): p for p in (state.get("plans") or [])
+        }
         evaluations = []
         promising = needs = rejected = passed = 0
-        for i, result in enumerate(state.get("backtest_results") or []):
-            if i == 0:
-                status = EvaluationStatus.PROMISING
-                score = 72
+        for result_data in state.get("backtest_results") or []:
+            result = BacktestResult.model_validate(result_data)
+            hid = str(result.hypothesis_id)
+            h_data = hyp_by_id.get(hid)
+            p_data = plan_by_hid.get(hid)
+            if not h_data or not p_data:
+                continue
+            evaluation = await agent.run(
+                session,
+                CriticRequest(
+                    hypothesis=Hypothesis.model_validate(h_data),
+                    plan=ResearchPlan.model_validate(p_data),
+                    result=result,
+                ),
+                research_run_id=run_id,
+                persist=True,
+            )
+            if evaluation.status == EvaluationStatus.PROMISING:
                 promising += 1
                 passed += 1
-            elif i == 1:
-                status = EvaluationStatus.NEEDS_MORE_RESEARCH
-                score = 48
+            elif evaluation.status == EvaluationStatus.NEEDS_MORE_RESEARCH:
                 needs += 1
             else:
-                status = EvaluationStatus.REJECTED
-                score = 25
                 rejected += 1
-            evaluations.append(
-                {
-                    "evaluation_id": str(uuid4()),
-                    "hypothesis_id": result["hypothesis_id"],
-                    "validation_score": score,
-                    "status": status.value,
-                    "strengths": ["[STUB] Placeholder strength"],
-                    "weaknesses": ["[STUB] Placeholder weakness — not a real validation"],
-                    "risk_flags": ["STUB_DATA"],
-                    "recommended_next_steps": ["Replace stub critic with real evaluation (Phase 6)"],
-                }
-            )
+            evaluations.append(evaluation.model_dump(mode="json"))
         return {
             "evaluations": evaluations,
             "promising": promising,
