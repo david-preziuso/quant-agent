@@ -1,0 +1,167 @@
+"""Agent request/response contracts."""
+
+from __future__ import annotations
+
+from datetime import date
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+from app.schemas.domain import (
+    BacktestResult,
+    EvaluationResult,
+    EvaluationStatus,
+    Hypothesis,
+    MarketAnomaly,
+    MemoryAction,
+    ResearchPlan,
+    ResearchReport,
+    ResearchRunCounts,
+    ResearchRunState,
+    ResearchTrigger,
+    ResearchRunSummary,
+    AgentActivityEvent,
+    HumanReviewAction,
+)
+
+
+# ---------------------------------------------------------------------------
+# Market Monitoring
+# ---------------------------------------------------------------------------
+
+
+class MonitoringRequest(BaseModel):
+    universe: list[str]
+    as_of: date | None = None
+    lookback_days: int = Field(default=60, ge=5, le=756)
+
+
+class MonitoringResult(BaseModel):
+    anomalies: list[MarketAnomaly]
+    assets_analyzed: int
+
+
+# ---------------------------------------------------------------------------
+# Hypothesis Generation
+# ---------------------------------------------------------------------------
+
+
+class HypothesisRequest(BaseModel):
+    anomalies: list[MarketAnomaly]
+    max_hypotheses: int = Field(default=5, ge=1, le=20)
+
+
+class HypothesisBatch(BaseModel):
+    hypotheses: list[Hypothesis]
+
+
+# ---------------------------------------------------------------------------
+# Research Memory
+# ---------------------------------------------------------------------------
+
+
+class SimilarityQuery(BaseModel):
+    hypothesis: Hypothesis
+    similarity_threshold: float = Field(default=0.85, ge=0, le=1)
+
+
+class MemoryDecision(BaseModel):
+    action: MemoryAction
+    similar_hypothesis_ids: list[UUID] = Field(default_factory=list)
+    similar_run_ids: list[UUID] = Field(default_factory=list)
+    reason: str
+    modified_hypothesis: Hypothesis | None = None
+
+
+# ---------------------------------------------------------------------------
+# Research Planning
+# ---------------------------------------------------------------------------
+
+
+class PlanningRequest(BaseModel):
+    hypothesis: Hypothesis
+    default_lookback_years: int = Field(default=3, ge=1, le=10)
+
+
+# ---------------------------------------------------------------------------
+# Backtesting — input is ResearchPlan directly
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Critic
+# ---------------------------------------------------------------------------
+
+
+class CriticRequest(BaseModel):
+    hypothesis: Hypothesis
+    plan: ResearchPlan
+    result: BacktestResult
+
+
+# ---------------------------------------------------------------------------
+# Reporting
+# ---------------------------------------------------------------------------
+
+
+class ReportRequest(BaseModel):
+    research_run_id: UUID
+    hypothesis: Hypothesis
+    anomalies: list[MarketAnomaly]
+    plan: ResearchPlan
+    result: BacktestResult
+    evaluation: EvaluationResult
+
+
+# ---------------------------------------------------------------------------
+# API — Research Runs
+# ---------------------------------------------------------------------------
+
+
+class CreateResearchRunRequest(BaseModel):
+    trigger: ResearchTrigger = ResearchTrigger.MANUAL
+    universe: list[str] | None = None
+    lookback_days: int | None = Field(default=None, ge=5, le=756)
+    max_hypotheses: int = Field(default=5, ge=1, le=20)
+
+
+class CreateResearchRunResponse(BaseModel):
+    research_run_id: UUID
+    state: ResearchRunState
+    message: str = "Research run accepted"
+
+
+class ResearchRunDetail(ResearchRunSummary):
+    metadata: dict = Field(default_factory=dict)
+
+
+class ResearchBrief(BaseModel):
+    research_run_id: UUID
+    state: ResearchRunState
+    headline: str
+    counts: ResearchRunCounts
+    promising_hypothesis_ids: list[UUID] = Field(default_factory=list)
+    reports: list[ResearchReport] = Field(default_factory=list)
+
+
+class HumanReviewRequest(BaseModel):
+    action: HumanReviewAction
+    notes: str | None = None
+
+
+class HumanReviewResponse(BaseModel):
+    hypothesis_id: UUID
+    action: HumanReviewAction
+    status: EvaluationStatus | None = None
+    message: str
+
+
+class ActivityListResponse(BaseModel):
+    research_run_id: UUID
+    activities: list[AgentActivityEvent]
+
+
+class HealthResponse(BaseModel):
+    status: str
+    app: str
+    version: str = "0.1.0"

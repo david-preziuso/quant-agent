@@ -1,0 +1,149 @@
+"""LangGraph orchestration graph for a research run."""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from langgraph.graph import END, START, StateGraph
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.orchestration.nodes import (
+    backtesting_node,
+    complete_node,
+    critic_node,
+    fail_node,
+    hypothesis_node,
+    memory_node,
+    monitoring_node,
+    planning_node,
+    reporting_node,
+)
+from app.agents.orchestration.state import GraphState, initial_graph_state
+from app.logging_config import get_logger
+
+logger = get_logger(__name__)
+
+
+def build_research_graph(session: AsyncSession):
+    """Compile the research workflow state machine with DB-bound nodes."""
+
+    async def monitoring(state: GraphState) -> GraphState:
+        return await monitoring_node(state, session)
+
+    async def hypothesis(state: GraphState) -> GraphState:
+        return await hypothesis_node(state, session)
+
+    async def memory(state: GraphState) -> GraphState:
+        return await memory_node(state, session)
+
+    async def planning(state: GraphState) -> GraphState:
+        return await planning_node(state, session)
+
+    async def backtesting(state: GraphState) -> GraphState:
+        return await backtesting_node(state, session)
+
+    async def critic(state: GraphState) -> GraphState:
+        return await critic_node(state, session)
+
+    async def reporting(state: GraphState) -> GraphState:
+        return await reporting_node(state, session)
+
+    async def complete(state: GraphState) -> GraphState:
+        return await complete_node(state, session)
+
+    async def fail(state: GraphState) -> GraphState:
+        return await fail_node(state, session)
+
+    def route_after_monitoring(state: GraphState) -> str:
+        if state.get("error"):
+            return "fail"
+        if not state.get("anomalies"):
+            # No opportunities — still complete cleanly with empty findings
+            return "complete"
+        return "hypothesis"
+
+    def route_after_hypothesis(state: GraphState) -> str:
+        if state.get("error"):
+            return "fail"
+        if not state.get("hypotheses"):
+            return "complete"
+        return "memory"
+
+    def route_after_memory(state: GraphState) -> str:
+        if state.get("error"):
+            return "fail"
+        if not state.get("active_hypothesis_ids"):
+            return "complete"
+        return "planning"
+
+    graph = StateGraph(GraphState)
+    graph.add_node("monitoring", monitoring)
+    graph.add_node("hypothesis", hypothesis)
+    graph.add_node("memory", memory)
+    graph.add_node("planning", planning)
+    graph.add_node("backtesting", backtesting)
+    graph.add_node("critic", critic)
+    graph.add_node("reporting", reporting)
+    graph.add_node("complete", complete)
+    graph.add_node("fail", fail)
+
+    graph.add_edge(START, "monitoring")
+    graph.add_conditional_edges(
+        "monitoring",
+        route_after_monitoring,
+        {"hypothesis": "hypothesis", "complete": "complete", "fail": "fail"},
+    )
+    graph.add_conditional_edges(
+        "hypothesis",
+        route_after_hypothesis,
+        {"memory": "memory", "complete": "complete", "fail": "fail"},
+    )
+    graph.add_conditional_edges(
+        "memory",
+        route_after_memory,
+        {"planning": "planning", "complete": "complete", "fail": "fail"},
+    )
+    graph.add_edge("planning", "backtesting")
+    graph.add_edge("backtesting", "critic")
+    graph.add_edge("critic", "reporting")
+    graph.add_edge("reporting", "complete")
+    graph.add_edge("complete", END)
+    graph.add_edge("fail", END)
+
+    return graph.compile()
+
+
+async def run_research_cycle(
+    session: AsyncSession,
+    *,
+    research_run_id: UUID,
+    trigger: str,
+    universe: list[str],
+    lookback_days: int,
+    max_hypotheses: int,
+) -> GraphState:
+    """Execute the full orchestration graph for one research run."""
+    compiled = build_research_graph(session)
+    initial = initial_graph_state(
+        research_run_id=research_run_id,
+        trigger=trigger,
+        universe=universe,
+        lookback_days=lookback_days,
+        max_hypotheses=max_hypotheses,
+    )
+    logger.info(
+        "research_cycle_started",
+        research_run_id=str(research_run_id),
+        trigger=trigger,
+        universe_size=len(universe),
+    )
+    try:
+        final_state: GraphState = await compiled.ainvoke(initial)
+        return final_state
+    except Exception as exc:
+        logger.exception("research_cycle_failed", research_run_id=str(research_run_id))
+        fail_state = dict(initial)
+        fail_state["error"] = str(exc)
+        await fail_node(fail_state, session)  # type: ignore[arg-type]
+        fail_state["state"] = "FAILED"
+        return fail_state  # type: ignore[return-value]

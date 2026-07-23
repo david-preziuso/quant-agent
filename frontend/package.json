@@ -1,0 +1,10 @@
+{
+  "name": "quant-agent-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI Quant Research Agent dashboard (Phase 10)",
+  "scripts": {
+    "dev": "echo 'Frontend scaffold — implement in Phase 10'",
+    "build": "echo 'Frontend scaffold — implement in Phase 10'"
+  }
+}

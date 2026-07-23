@@ -1,0 +1,254 @@
+"""SQLAlchemy ORM models."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+
+from sqlalchemy import (
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.types import JSON
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+# Use JSONB on Postgres; JSON works for SQLite tests
+JSONType = JSON().with_variant(JSONB(), "postgresql")
+
+
+class ResearchRun(Base):
+    __tablename__ = "research_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    trigger: Mapped[str] = mapped_column(String(32), nullable=False)
+    state: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    metadata_: Mapped[dict] = mapped_column("metadata", JSONType, nullable=False, default=dict)
+    counts: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    ranked_finding_ids: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    activities: Mapped[list[AgentActivity]] = relationship(back_populates="research_run")
+    anomalies: Mapped[list[AnomalyRecord]] = relationship(back_populates="research_run")
+    hypotheses: Mapped[list[HypothesisRecord]] = relationship(back_populates="research_run")
+
+
+class AgentActivity(Base):
+    __tablename__ = "agent_activities"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    research_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), index=True
+    )
+    agent_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    input_summary: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    output_summary: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    decision: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    research_run: Mapped[ResearchRun] = relationship(back_populates="activities")
+
+
+class Symbol(Base):
+    __tablename__ = "symbols"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    ticker: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    asset_type: Mapped[str] = mapped_column(String(32), nullable=False, default="EQUITY")
+    is_active: Mapped[bool] = mapped_column(default=True)
+
+    bars: Mapped[list[MarketBar]] = relationship(back_populates="symbol")
+
+
+class MarketBar(Base):
+    __tablename__ = "market_bars"
+    __table_args__ = (UniqueConstraint("symbol_id", "trade_date", name="uq_bar_symbol_date"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    symbol_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("symbols.id", ondelete="CASCADE"), index=True
+    )
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    open: Mapped[float] = mapped_column(Float, nullable=False)
+    high: Mapped[float] = mapped_column(Float, nullable=False)
+    low: Mapped[float] = mapped_column(Float, nullable=False)
+    close: Mapped[float] = mapped_column(Float, nullable=False)
+    volume: Mapped[float] = mapped_column(Float, nullable=False)
+    adj_close: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    symbol: Mapped[Symbol] = relationship(back_populates="bars")
+
+
+class AnomalyRecord(Base):
+    __tablename__ = "anomalies"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    research_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), index=True
+    )
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    anomaly_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    severity: Mapped[float] = mapped_column(Float, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    supporting_metrics: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    as_of: Mapped[date | None] = mapped_column(Date, nullable=True)
+    payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+
+    research_run: Mapped[ResearchRun] = relationship(back_populates="anomalies")
+
+
+class HypothesisRecord(Base):
+    __tablename__ = "hypotheses"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    research_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    status: Mapped[str] = mapped_column(String(64), nullable=False, default="PENDING")
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    human_review: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    human_review_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    research_run: Mapped[ResearchRun] = relationship(back_populates="hypotheses")
+    plan: Mapped[ResearchPlanRecord | None] = relationship(back_populates="hypothesis", uselist=False)
+    backtest_result: Mapped[BacktestResultRecord | None] = relationship(
+        back_populates="hypothesis", uselist=False
+    )
+    evaluation: Mapped[EvaluationRecord | None] = relationship(
+        back_populates="hypothesis", uselist=False
+    )
+    report: Mapped[ReportRecord | None] = relationship(back_populates="hypothesis", uselist=False)
+    embedding: Mapped[HypothesisEmbedding | None] = relationship(
+        back_populates="hypothesis", uselist=False
+    )
+
+
+class ResearchPlanRecord(Base):
+    __tablename__ = "research_plans"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    hypothesis_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("hypotheses.id", ondelete="CASCADE"), unique=True
+    )
+    payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    hypothesis: Mapped[HypothesisRecord] = relationship(back_populates="plan")
+
+
+class BacktestResultRecord(Base):
+    __tablename__ = "backtest_results"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    hypothesis_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("hypotheses.id", ondelete="CASCADE"), unique=True
+    )
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    metrics: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    trades: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    equity_curve: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    config_snapshot: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    hypothesis: Mapped[HypothesisRecord] = relationship(back_populates="backtest_result")
+
+
+class EvaluationRecord(Base):
+    __tablename__ = "evaluations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    hypothesis_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("hypotheses.id", ondelete="CASCADE"), unique=True
+    )
+    validation_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    hypothesis: Mapped[HypothesisRecord] = relationship(back_populates="evaluation")
+
+
+class ReportRecord(Base):
+    __tablename__ = "reports"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    hypothesis_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("hypotheses.id", ondelete="CASCADE"), unique=True
+    )
+    research_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    hypothesis: Mapped[HypothesisRecord] = relationship(back_populates="report")
+
+
+class HypothesisEmbedding(Base):
+    __tablename__ = "hypothesis_embeddings"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    hypothesis_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("hypotheses.id", ondelete="CASCADE"), unique=True
+    )
+    # Stored as JSON array of floats for MVP (pgvector later)
+    embedding: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    model: Mapped[str] = mapped_column(String(128), nullable=False, default="text-embedding-3-small")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    hypothesis: Mapped[HypothesisRecord] = relationship(back_populates="embedding")
+
+
+class PromptVersion(Base):
+    __tablename__ = "prompt_versions"
+    __table_args__ = (UniqueConstraint("name", "version", name="uq_prompt_name_version"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    template: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    template_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    is_active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

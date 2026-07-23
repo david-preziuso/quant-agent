@@ -1,0 +1,302 @@
+"""Shared domain enums and core research models."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from enum import StrEnum
+from typing import Any, Literal
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, Field, model_validator
+
+
+# ---------------------------------------------------------------------------
+# Enums
+# ---------------------------------------------------------------------------
+
+
+class ResearchRunState(StrEnum):
+    PENDING = "PENDING"
+    MONITORING = "MONITORING"
+    OPPORTUNITIES_DETECTED = "OPPORTUNITIES_DETECTED"
+    HYPOTHESES_GENERATED = "HYPOTHESES_GENERATED"
+    RESEARCH_PLANNED = "RESEARCH_PLANNED"
+    BACKTESTING = "BACKTESTING"
+    EVALUATING = "EVALUATING"
+    REPORTING = "REPORTING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    REJECTED = "REJECTED"
+
+
+class ResearchTrigger(StrEnum):
+    SCHEDULED = "SCHEDULED"
+    MANUAL = "MANUAL"
+
+
+class AnomalyType(StrEnum):
+    ABNORMAL_VOLUME = "ABNORMAL_VOLUME"
+    MOMENTUM = "MOMENTUM"
+    VOLATILITY_SPIKE = "VOLATILITY_SPIKE"
+    LARGE_PRICE_MOVE = "LARGE_PRICE_MOVE"
+
+
+class HypothesisType(StrEnum):
+    MOMENTUM = "MOMENTUM"
+    MEAN_REVERSION = "MEAN_REVERSION"
+    VOLUME_CONFIRMED_MOMENTUM = "VOLUME_CONFIRMED_MOMENTUM"
+
+
+class MemoryAction(StrEnum):
+    SKIP = "SKIP"
+    MODIFY = "MODIFY"
+    EXTEND = "EXTEND"
+    PROCEED = "PROCEED"
+
+
+class EvaluationStatus(StrEnum):
+    REJECTED = "REJECTED"
+    NEEDS_MORE_RESEARCH = "NEEDS_MORE_RESEARCH"
+    PROMISING = "PROMISING"
+
+
+class AgentActivityStatus(StrEnum):
+    STARTED = "STARTED"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    RETRYING = "RETRYING"
+    SKIPPED = "SKIPPED"
+
+
+class HumanReviewAction(StrEnum):
+    APPROVE = "APPROVE"
+    DISMISS = "DISMISS"
+    REQUEST_MORE_RESEARCH = "REQUEST_MORE_RESEARCH"
+
+
+class ConditionOperator(StrEnum):
+    GT = "GT"
+    GTE = "GTE"
+    LT = "LT"
+    LTE = "LTE"
+    EQ = "EQ"
+    BETWEEN = "BETWEEN"
+
+
+class FeatureName(StrEnum):
+    VOLUME_ZSCORE_30D = "VOLUME_ZSCORE_30D"
+    RETURN_1D = "RETURN_1D"
+    RETURN_5D = "RETURN_5D"
+    RETURN_10D = "RETURN_10D"
+    RETURN_20D = "RETURN_20D"
+    VOLATILITY_20D = "VOLATILITY_20D"
+    SMA_20 = "SMA_20"
+    SMA_50 = "SMA_50"
+    PRICE_VS_SMA_20 = "PRICE_VS_SMA_20"
+    ABS_RETURN_1D = "ABS_RETURN_1D"
+
+
+# ---------------------------------------------------------------------------
+# Signal / plan building blocks (deterministic for backtester)
+# ---------------------------------------------------------------------------
+
+
+class SignalCondition(BaseModel):
+    """A single testable condition — never free-form natural language."""
+
+    feature: FeatureName
+    operator: ConditionOperator
+    value: float
+    value_high: float | None = Field(
+        default=None,
+        description="Upper bound when operator is BETWEEN",
+    )
+
+    @model_validator(mode="after")
+    def between_requires_high(self) -> SignalCondition:
+        if self.operator == ConditionOperator.BETWEEN and self.value_high is None:
+            raise ValueError("value_high is required when operator is BETWEEN")
+        return self
+
+
+class EntryRules(BaseModel):
+    conditions: list[SignalCondition] = Field(min_length=1)
+    logic: Literal["AND", "OR"] = "AND"
+    side: Literal["LONG", "SHORT"] = "LONG"
+
+
+class ExitRules(BaseModel):
+    holding_period_days: int = Field(ge=1, le=252)
+    stop_loss_pct: float | None = Field(default=None, ge=0, le=1)
+    take_profit_pct: float | None = Field(default=None, ge=0, le=1)
+    conditions: list[SignalCondition] = Field(default_factory=list)
+    logic: Literal["AND", "OR"] = "OR"
+
+
+class WalkForwardConfig(BaseModel):
+    enabled: bool = False
+    train_days: int = Field(default=252, ge=20)
+    test_days: int = Field(default=63, ge=5)
+    step_days: int = Field(default=21, ge=1)
+
+
+# ---------------------------------------------------------------------------
+# Domain entities
+# ---------------------------------------------------------------------------
+
+
+class MarketAnomaly(BaseModel):
+    anomaly_id: UUID = Field(default_factory=uuid4)
+    symbol: str
+    anomaly_type: AnomalyType
+    severity: float = Field(ge=0, le=1, description="0-1 confidence/severity")
+    description: str
+    supporting_metrics: dict[str, float] = Field(default_factory=dict)
+    as_of: date | None = None
+
+
+class Hypothesis(BaseModel):
+    hypothesis_id: UUID = Field(default_factory=uuid4)
+    title: str
+    hypothesis_statement: str
+    rationale: str
+    hypothesis_type: HypothesisType
+    asset_universe: list[str] = Field(min_length=1)
+    signal_conditions: list[SignalCondition] = Field(min_length=1)
+    expected_behavior: str
+    holding_period: int = Field(ge=1, le=252, description="Trading days")
+    benchmark: str = "SPY"
+    confidence: float = Field(ge=0, le=1)
+    source_anomalies: list[UUID] = Field(default_factory=list)
+
+
+class ResearchPlan(BaseModel):
+    plan_id: UUID = Field(default_factory=uuid4)
+    hypothesis_id: UUID
+    asset_universe: list[str] = Field(min_length=1)
+    required_features: list[FeatureName]
+    entry_rules: EntryRules
+    exit_rules: ExitRules
+    holding_period: int = Field(ge=1, le=252)
+    backtest_start: date
+    backtest_end: date
+    benchmark: str = "SPY"
+    transaction_cost_bps: float = Field(default=5.0, ge=0)
+    walk_forward: WalkForwardConfig = Field(default_factory=WalkForwardConfig)
+    evaluation_metrics: list[str] = Field(
+        default_factory=lambda: [
+            "total_return",
+            "cagr",
+            "sharpe",
+            "sortino",
+            "max_drawdown",
+            "win_rate",
+            "n_trades",
+            "excess_return",
+        ]
+    )
+
+
+class PerformanceMetrics(BaseModel):
+    total_return: float
+    cagr: float
+    sharpe: float
+    sortino: float
+    max_drawdown: float
+    win_rate: float
+    n_trades: int
+    average_trade_return: float
+    volatility: float
+    benchmark_return: float
+    excess_return: float
+
+
+class TradeRecord(BaseModel):
+    symbol: str
+    entry_date: date
+    exit_date: date
+    side: Literal["LONG", "SHORT"]
+    entry_price: float
+    exit_price: float
+    return_pct: float
+    cost_bps: float
+
+
+class EquityPoint(BaseModel):
+    date: date
+    equity: float
+    benchmark_equity: float
+
+
+class BacktestResult(BaseModel):
+    result_id: UUID = Field(default_factory=uuid4)
+    plan_id: UUID
+    hypothesis_id: UUID
+    config_snapshot: dict[str, Any]
+    metrics: PerformanceMetrics
+    trades: list[TradeRecord] = Field(default_factory=list)
+    equity_curve: list[EquityPoint] = Field(default_factory=list)
+
+
+class EvaluationResult(BaseModel):
+    evaluation_id: UUID = Field(default_factory=uuid4)
+    hypothesis_id: UUID
+    validation_score: int = Field(ge=0, le=100)
+    status: EvaluationStatus
+    strengths: list[str] = Field(default_factory=list)
+    weaknesses: list[str] = Field(default_factory=list)
+    risk_flags: list[str] = Field(default_factory=list)
+    recommended_next_steps: list[str] = Field(default_factory=list)
+
+
+class ResearchReport(BaseModel):
+    report_id: UUID = Field(default_factory=uuid4)
+    hypothesis_id: UUID
+    research_run_id: UUID
+    status: EvaluationStatus
+    title: str
+    why_investigated: str
+    triggering_anomaly_summary: str
+    experiment_design: str
+    backtest_summary: str
+    benchmark_comparison: str
+    critic_evaluation: str
+    risks_and_limitations: str
+    final_assessment: str
+
+
+class AgentActivityEvent(BaseModel):
+    activity_id: UUID = Field(default_factory=uuid4)
+    research_run_id: UUID
+    agent_name: str
+    status: AgentActivityStatus
+    started_at: datetime
+    completed_at: datetime | None = None
+    input_summary: dict[str, Any] = Field(default_factory=dict)
+    output_summary: dict[str, Any] = Field(default_factory=dict)
+    error: str | None = None
+    retry_count: int = 0
+    decision: str | None = None
+
+
+class ResearchRunCounts(BaseModel):
+    assets_analyzed: int = 0
+    anomalies_detected: int = 0
+    hypotheses_generated: int = 0
+    strategies_backtested: int = 0
+    passed_validation: int = 0
+    promising: int = 0
+    needs_more_research: int = 0
+    rejected: int = 0
+    duplicates_skipped: int = 0
+
+
+class ResearchRunSummary(BaseModel):
+    research_run_id: UUID
+    trigger: ResearchTrigger
+    state: ResearchRunState
+    counts: ResearchRunCounts = Field(default_factory=ResearchRunCounts)
+    ranked_finding_ids: list[UUID] = Field(default_factory=list)
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    error: str | None = None

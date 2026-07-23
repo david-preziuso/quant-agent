@@ -1,0 +1,31 @@
+"""Application settings."""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    database_url: str = "postgresql+asyncpg://quant:quant@localhost:5432/quant_agent"
+    openai_api_key: str = ""
+    log_level: str = "INFO"
+    universe_config_path: str = "../config/universe.yaml"
+    max_agent_retries: int = 2
+    app_name: str = "AI Quant Research Agent"
+    api_v1_prefix: str = "/api/v1"
+
+    @property
+    def universe_path(self) -> Path:
+        return Path(self.universe_config_path).resolve()
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
