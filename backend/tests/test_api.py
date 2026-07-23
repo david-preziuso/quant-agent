@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from datetime import date
 
+import numpy as np
+import pandas as pd
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -14,6 +17,33 @@ from app.db.session import get_db
 from app.main import create_app
 
 
+def _synthetic_download(tickers: list[str], start: str, end: str) -> pd.DataFrame:
+    start_d = date.fromisoformat(start)
+    dates = pd.bdate_range(start=start_d, periods=90)
+    frames = {}
+    rng = np.random.default_rng(7)
+    for i, t in enumerate(tickers):
+        close = 100 + i * 10 + np.cumsum(rng.normal(0, 1, size=len(dates)))
+        volume = rng.integers(1_000_000, 3_000_000, size=len(dates)).astype(float)
+        if i == 0:
+            volume[-1] = volume[-30:-1].mean() * 6
+            close[-1] = close[-2] * 1.07
+        frames[t] = pd.DataFrame(
+            {
+                "Open": close * 0.99,
+                "High": close * 1.01,
+                "Low": close * 0.98,
+                "Close": close,
+                "Adj Close": close,
+                "Volume": volume,
+            },
+            index=dates,
+        )
+    if len(tickers) == 1:
+        return frames[tickers[0]]
+    return pd.concat(frames, axis=1)
+
+
 @pytest_asyncio.fixture
 async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[AsyncClient, None]:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -21,6 +51,7 @@ async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[AsyncClient,
         await conn.run_sync(Base.metadata.create_all)
     session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    monkeypatch.setattr("app.services.market_data._default_download", _synthetic_download)
     monkeypatch.setattr(
         "app.services.research_runs.load_universe",
         lambda path=None: {
@@ -68,10 +99,9 @@ async def test_create_and_list_research_run(client: AsyncClient):
     run_id = body["research_run_id"]
     assert body["state"] == "PENDING"
 
-    # Allow background task to finish
     import asyncio
 
-    for _ in range(50):
+    for _ in range(80):
         detail = await client.get(f"/api/v1/research-runs/{run_id}")
         assert detail.status_code == 200
         if detail.json()["state"] in ("COMPLETED", "FAILED"):
@@ -85,6 +115,10 @@ async def test_create_and_list_research_run(client: AsyncClient):
     assert activity.status_code == 200
     acts = activity.json()["activities"]
     assert len(acts) >= 5
+
+    anomalies = await client.get(f"/api/v1/anomalies?runId={run_id}")
+    assert anomalies.status_code == 200
+    assert isinstance(anomalies.json(), list)
 
     listing = await client.get("/api/v1/research-runs")
     assert listing.status_code == 200

@@ -18,7 +18,6 @@ from app.config import get_settings
 from app.logging_config import get_logger
 from app.schemas.domain import (
     AgentActivityStatus,
-    AnomalyType,
     ConditionOperator,
     EvaluationStatus,
     FeatureName,
@@ -82,27 +81,30 @@ async def monitoring_node(state: GraphState, session: AsyncSession) -> GraphStat
     await update_run_state(session, run_id, ResearchRunState.MONITORING)
 
     async def work() -> dict[str, Any]:
-        # Stub: emit one placeholder anomaly per first few symbols
-        anomalies = []
-        for symbol in state["universe"][:3]:
-            anomalies.append(
-                {
-                    "anomaly_id": str(uuid4()),
-                    "symbol": symbol,
-                    "anomaly_type": AnomalyType.ABNORMAL_VOLUME.value,
-                    "severity": 0.75,
-                    "description": f"[STUB] Abnormal volume placeholder for {symbol}",
-                    "supporting_metrics": {"volume_zscore_30d": 2.5},
-                    "as_of": date.today().isoformat(),
-                }
-            )
+        from app.agents.monitoring import MarketMonitoringAgent
+        from app.schemas.agents import MonitoringRequest
+
+        agent = MarketMonitoringAgent()
+        result = await agent.run(
+            session,
+            MonitoringRequest(
+                universe=list(state["universe"]),
+                lookback_days=int(state["lookback_days"]),
+            ),
+            research_run_id=run_id,
+            persist=True,
+            max_anomalies=50,
+        )
+        anomalies = [a.model_dump(mode="json") for a in result.anomalies]
         return {
             "anomalies": anomalies,
+            "assets_analyzed": result.assets_analyzed,
             "output_summary": {
                 "anomalies_detected": len(anomalies),
-                "assets_analyzed": len(state["universe"]),
+                "assets_analyzed": result.assets_analyzed,
+                "by_type": _count_by_type(anomalies),
             },
-            "decision": f"Detected {len(anomalies)} stub anomalies",
+            "decision": f"Detected {len(anomalies)} anomalies across {result.assets_analyzed} assets",
         }
 
     result = await _run_with_retries(
@@ -113,7 +115,7 @@ async def monitoring_node(state: GraphState, session: AsyncSession) -> GraphStat
         work,
     )
     counts = dict(state.get("counts") or {})
-    counts["assets_analyzed"] = len(state["universe"])
+    counts["assets_analyzed"] = result.get("assets_analyzed", len(state["universe"]))
     counts["anomalies_detected"] = len(result["anomalies"])
     await update_run_state(
         session, run_id, ResearchRunState.OPPORTUNITIES_DETECTED, counts=counts
@@ -123,6 +125,14 @@ async def monitoring_node(state: GraphState, session: AsyncSession) -> GraphStat
         "anomalies": result["anomalies"],
         "counts": counts,
     }
+
+
+def _count_by_type(anomalies: list[dict[str, Any]]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for a in anomalies:
+        key = a.get("anomaly_type", "UNKNOWN")
+        out[key] = out.get(key, 0) + 1
+    return out
 
 
 async def hypothesis_node(state: GraphState, session: AsyncSession) -> GraphState:

@@ -61,7 +61,7 @@ pytest
 | Phase | Status |
 |-------|--------|
 | 1 — Architecture, schemas, DB, orchestration stubs | Complete |
-| 2 — Market data + Monitoring | Planned |
+| 2 — Market data + Monitoring | Complete |
 | 3 — Hypothesis Generation (LLM) | Planned |
 | 4 — Research Planning | Planned |
 | 5 — Backtesting Engine | Planned |
