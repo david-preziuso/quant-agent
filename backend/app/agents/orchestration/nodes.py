@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -181,19 +181,23 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
     run_id = UUID(state["research_run_id"])
 
     async def work() -> dict[str, Any]:
+        from app.agents.memory import ResearchMemoryAgent
+        from app.schemas.agents import SimilarityQuery
+        from app.schemas.domain import Hypothesis
+
+        agent = ResearchMemoryAgent()
         decisions = []
         skipped = 0
-        # Stub: always PROCEED (duplicate detection in Phase 7)
-        for h in state.get("hypotheses") or []:
-            decisions.append(
-                {
-                    "hypothesis_id": h["hypothesis_id"],
-                    "action": MemoryAction.PROCEED.value,
-                    "similar_hypothesis_ids": [],
-                    "similar_run_ids": [],
-                    "reason": "[STUB] No historical similarity check yet",
-                }
+        for h_data in state.get("hypotheses") or []:
+            hypothesis = Hypothesis.model_validate(h_data)
+            decision = await agent.run(
+                session,
+                SimilarityQuery(hypothesis=hypothesis),
+                persist_embedding=True,
             )
+            if decision.action == MemoryAction.SKIP:
+                skipped += 1
+            decisions.append(decision.model_dump(mode="json"))
         return {
             "memory_decisions": decisions,
             "skipped": skipped,
@@ -201,7 +205,7 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
                 "decisions": len(decisions),
                 "duplicates_skipped": skipped,
             },
-            "decision": f"Memory: {skipped} duplicates skipped (stub)",
+            "decision": f"Memory: {skipped} duplicates skipped",
         }
 
     result = await _run_with_retries(

@@ -66,7 +66,7 @@ pytest
 | 4 — Research Planning | Complete |
 | 5 — Backtesting Engine | Complete |
 | 6 — Critic Agent | Complete |
-| 7 — Research Memory | Planned |
+| 7 — Research Memory | Complete |
 | 8 — Reporting | Planned |
 | 9 — Scheduled cycles | Planned |
 | 10 — Dashboard | Planned |

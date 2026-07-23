@@ -66,6 +66,7 @@ class SimilarityQuery(BaseModel):
 
 
 class MemoryDecision(BaseModel):
+    hypothesis_id: UUID
     action: MemoryAction
     similar_hypothesis_ids: list[UUID] = Field(default_factory=list)
     similar_run_ids: list[UUID] = Field(default_factory=list)
