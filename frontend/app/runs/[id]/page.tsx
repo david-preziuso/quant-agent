@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AnomalyTable } from "@/components/AnomalyTable";
 import { BriefSummary } from "@/components/BriefSummary";
-import { DownloadCsvButton } from "@/components/DownloadCsvButton";
+import { ExportButtons } from "@/components/ExportButtons";
 import { HypothesisOutcomeList } from "@/components/HypothesisOutcomeList";
 import { OpportunityTable } from "@/components/OpportunityCard";
 import { RunStatusPoller } from "@/components/RunStatusPoller";
@@ -86,7 +86,7 @@ export default async function RunDetailPage({ params, searchParams }: PageProps)
             Agent activity
           </Link>
           {run.state === "COMPLETED" ? (
-            <DownloadCsvButton runId={id} allowRegenerate />
+            <ExportButtons runId={id} allowRegenerate />
           ) : null}
         </div>
       </div>

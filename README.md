@@ -223,24 +223,31 @@ export RESEARCH_SCHEDULER_ENABLED=false
 curl http://localhost:8000/api/v1/scheduler/status
 ```
 
-### CSV exports
+### Research exports (CSV + PDF)
 
-After every **COMPLETED** research run (manual or scheduled), the platform writes a CSV under `EXPORT_DIR` (default `./exports`):
+After every **COMPLETED** research run (manual or scheduled), the platform writes both artifacts under `EXPORT_DIR` (default `./exports`):
 
 ```text
 quant-lab-research-YYYY-MM-DD-{short_run_id}.csv
+quant-lab-research-YYYY-MM-DD-{short_run_id}.pdf
 ```
 
-One row per generated hypothesis (empty cells when metrics are unavailable). Export failures are logged separately and do **not** mark the research run as FAILED.
+- **PDF** — complete human-readable AI Quant Research Report (executive summary, observations, opportunities, hypotheses, experiments, learnings, recommendations, lineage, methodology).
+- **CSV** — one row per generated hypothesis with structured fields for downstream analysis (empty cells when metrics are unavailable).
+
+Both are built from the same canonical `ResearchReportData` used by the Research Brief dashboard. Export failures are tracked per artifact and do **not** mark the research run as FAILED.
 
 | Action | How |
 |--------|-----|
-| Download | UI **Download CSV** on a completed run, or `GET /api/v1/research-runs/{id}/export` |
-| Regenerate | UI **Regenerate**, or `POST /api/v1/research-runs/{id}/export` |
+| Download PDF | UI **Download PDF**, or `GET /api/v1/research-runs/{id}/export/pdf` |
+| Download CSV | UI **Download CSV**, or `GET /api/v1/research-runs/{id}/export/csv` (also `.../export` for compatibility) |
+| Regenerate | UI retry controls, or `POST .../export/pdf` / `POST .../export/csv` |
 
 ```bash
-curl -OJ http://localhost:8000/api/v1/research-runs/{id}/export
-curl -X POST http://localhost:8000/api/v1/research-runs/{id}/export
+curl -OJ http://localhost:8000/api/v1/research-runs/{id}/export/pdf
+curl -OJ http://localhost:8000/api/v1/research-runs/{id}/export/csv
+curl -X POST http://localhost:8000/api/v1/research-runs/{id}/export/pdf
+curl -X POST http://localhost:8000/api/v1/research-runs/{id}/export/csv
 ```
 
 Configure path with `EXPORT_DIR=./exports`. Minimum trades for empirical evaluation: `MIN_BACKTEST_TRADES=20` (below that → `INSUFFICIENT_EVIDENCE`, not `REJECTED`).
@@ -265,8 +272,12 @@ Without `OPENAI_API_KEY`, agents use deterministic fallbacks so the full pipelin
 | `GET` | `/api/v1/research-runs/{id}` | Run detail + counts |
 | `GET` | `/api/v1/research-runs/{id}/activity` | Agent activity timeline |
 | `GET` | `/api/v1/research-runs/{id}/brief` | Research brief |
-| `GET` | `/api/v1/research-runs/{id}/export` | Download CSV |
-| `POST` | `/api/v1/research-runs/{id}/export` | Regenerate CSV |
+| `GET` | `/api/v1/research-runs/{id}/export` | Download CSV (compat) |
+| `POST` | `/api/v1/research-runs/{id}/export` | Regenerate CSV (compat) |
+| `GET` | `/api/v1/research-runs/{id}/export/csv` | Download CSV |
+| `POST` | `/api/v1/research-runs/{id}/export/csv` | Regenerate CSV |
+| `GET` | `/api/v1/research-runs/{id}/export/pdf` | Download PDF report |
+| `POST` | `/api/v1/research-runs/{id}/export/pdf` | Regenerate PDF report |
 | `GET` | `/api/v1/anomalies?runId=` | Anomalies for a run |
 | `GET` | `/api/v1/opportunities?runId=` | Research opportunities |
 | `GET` | `/api/v1/hypotheses?runId=` | Hypothesis artifacts |

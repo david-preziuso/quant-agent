@@ -149,9 +149,18 @@ export const api = {
 
   /** GET CSV export as a blob and trigger a browser download. */
   async downloadExport(runId: string): Promise<void> {
-    const res = await fetch(`${API_BASE}/api/v1/research-runs/${runId}/export`, {
-      cache: "no-store",
-    });
+    await this._downloadExportFile(runId, "csv");
+  },
+
+  async downloadPdfExport(runId: string): Promise<void> {
+    await this._downloadExportFile(runId, "pdf");
+  },
+
+  async _downloadExportFile(runId: string, format: "csv" | "pdf"): Promise<void> {
+    const res = await fetch(
+      `${API_BASE}/api/v1/research-runs/${runId}/export/${format}`,
+      { cache: "no-store" },
+    );
     if (!res.ok) {
       let detail = res.statusText;
       try {
@@ -165,7 +174,7 @@ export const api = {
     const blob = await res.blob();
     const filename =
       filenameFromContentDisposition(res.headers.get("Content-Disposition")) ||
-      `research-run-${runId}.csv`;
+      `research-run-${runId}.${format}`;
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -177,7 +186,13 @@ export const api = {
   },
 
   regenerateExport(runId: string): Promise<ResearchExportResponse> {
-    return request(`/api/v1/research-runs/${runId}/export`, {
+    return request(`/api/v1/research-runs/${runId}/export/csv`, {
+      method: "POST",
+    });
+  },
+
+  regeneratePdfExport(runId: string): Promise<ResearchExportResponse> {
+    return request(`/api/v1/research-runs/${runId}/export/pdf`, {
       method: "POST",
     });
   },

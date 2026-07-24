@@ -8,20 +8,10 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.config import get_settings
-from app.db.models import (
-    BacktestResultRecord,
-    EvaluationRecord,
-    HypothesisRecord,
-    ReportRecord,
-    ResearchExport,
-    ResearchOpportunityRecord,
-    ResearchRun,
-)
+from app.db.models import ResearchExport, ResearchRun
 from app.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -32,6 +22,7 @@ CSV_COLUMNS: list[str] = [
     "run_trigger",
     "research_type",
     "research_thread_id",
+    "research_thread_status",
     "hypothesis_id",
     "parent_hypothesis_id",
     "root_hypothesis_id",
@@ -42,14 +33,25 @@ CSV_COLUMNS: list[str] = [
     "symbol",
     "opportunity_score",
     "opportunity_priority",
+    "opportunity_explanation",
+    "triggering_signals",
     "source_anomalies",
     "hypothesis_title",
     "hypothesis_statement",
+    "research_question",
     "ai_hypothesis_confidence",
+    "expected_behavior",
+    "holding_period",
     "pipeline_outcome",
     "duplicate_similarity",
     "duplicate_hypothesis_id",
     "backtest_status",
+    "experiment_design_summary",
+    "entry_conditions",
+    "exit_conditions",
+    "historical_test_period",
+    "benchmark",
+    "transaction_cost_bps",
     "validation_score",
     "classification",
     "total_return",
@@ -68,6 +70,11 @@ CSV_COLUMNS: list[str] = [
     "risk_flags",
     "recommended_next_steps",
     "ai_research_conclusion",
+    "ai_learning",
+    "followup_title",
+    "followup_research_question",
+    "followup_priority",
+    "followup_status",
 ]
 
 
@@ -91,151 +98,89 @@ def build_export_filename(run_id: UUID, run_date: date | None = None) -> str:
     return f"quant-lab-research-{d.isoformat()}-{short}.csv"
 
 
-def _memory_meta(row: HypothesisRecord) -> dict[str, Any]:
-    if row.memory_metadata:
-        return dict(row.memory_metadata)
-    payload = row.payload or {}
-    meta = payload.get("memory_metadata")
-    return dict(meta) if isinstance(meta, dict) else {}
-
-
 async def rows_for_research_run(
     session: AsyncSession,
     run: ResearchRun,
 ) -> list[dict[str, str]]:
-    hyp_rows = (
-        await session.execute(
-            select(HypothesisRecord)
-            .where(HypothesisRecord.research_run_id == run.id)
-            .options(
-                selectinload(HypothesisRecord.backtest_result),
-                selectinload(HypothesisRecord.evaluation),
-                selectinload(HypothesisRecord.report),
-            )
-            .order_by(HypothesisRecord.created_at.asc())
-        )
-    ).scalars().all()
+    """Build CSV rows from the canonical report data (same source as PDF/brief)."""
+    from app.services.exports.report_data import build_research_report_data
 
-    opp_by_id: dict[str, ResearchOpportunityRecord] = {}
-    opp_rows = (
-        await session.execute(
-            select(ResearchOpportunityRecord).where(
-                ResearchOpportunityRecord.research_run_id == run.id
-            )
-        )
-    ).scalars().all()
-    for o in opp_rows:
-        opp_by_id[str(o.id)] = o
-
+    data = await build_research_report_data(session, run.id, persist_recommendations=False)
     run_date = run.started_at.date() if run.started_at else ""
+    learning_by_title = {
+        L.hypothesis_title: L.statement for L in data.what_the_ai_learned
+    }
     rows: list[dict[str, str]] = []
 
-    for h in hyp_rows:
-        payload = h.payload or {}
-        mem = _memory_meta(h)
-        opp = None
-        if h.opportunity_id is not None:
-            opp = opp_by_id.get(str(h.opportunity_id))
-        if opp is None and payload.get("source_opportunity_id"):
-            opp = opp_by_id.get(str(payload["source_opportunity_id"]))
-
-        universe = payload.get("asset_universe") or []
-        symbol = (opp.symbol if opp else None) or (universe[0] if universe else "")
-
-        bt: BacktestResultRecord | None = h.backtest_result
-        metrics = (bt.metrics if bt else None) or {}
-        ev: EvaluationRecord | None = h.evaluation
-        ev_payload = (ev.payload if ev else None) or {}
-        report: ReportRecord | None = h.report
-        report_payload = (report.payload if report else None) or {}
-
-        similar_ids = mem.get("similar_hypothesis_ids") or mem.get("duplicate_hypothesis_ids") or []
-        dup_id = similar_ids[0] if similar_ids else mem.get("duplicate_hypothesis_id")
-
-        if bt is not None:
-            backtest_status = "COMPLETED"
-        elif (h.pipeline_outcome or "") in {
-            "INSUFFICIENT_DATA",
-            "BACKTEST_FAILED",
-            "RESEARCH_PLANNING_FAILED",
-            "INVALID_HYPOTHESIS",
-            "SKIPPED_DUPLICATE",
-            "REJECTED_BEFORE_BACKTESTING",
-        }:
-            backtest_status = h.pipeline_outcome or ""
-        else:
-            backtest_status = ""
-
-        classification = (
-            (ev.status if ev else None)
-            or payload.get("classification")
-            or h.pipeline_outcome
-            or ""
+    for exp in data.experiments:
+        period = ""
+        if exp.backtest_start or exp.backtest_end:
+            period = f"{exp.backtest_start or ''} to {exp.backtest_end or ''}".strip()
+        m = exp.metrics
+        rows.append(
+            {
+                "run_id": _s(run.id),
+                "run_date": _s(run_date),
+                "run_trigger": _s(run.trigger),
+                "research_type": _s(exp.research_type),
+                "research_thread_id": _s(exp.thread_id),
+                "research_thread_status": _s(exp.thread_status),
+                "hypothesis_id": _s(exp.hypothesis_id),
+                "parent_hypothesis_id": _s(exp.parent_hypothesis_id),
+                "root_hypothesis_id": _s(exp.root_hypothesis_id),
+                "research_generation": _s(exp.research_generation),
+                "recommendation_id": _s(exp.recommendation_id),
+                "queue_item_id": _s(exp.queue_item_id),
+                "selection_reason": _s(exp.selection_reason),
+                "symbol": _s(exp.symbol),
+                "opportunity_score": _s(exp.opportunity_score),
+                "opportunity_priority": _s(exp.opportunity_priority),
+                "opportunity_explanation": _s(exp.opportunity_summary),
+                "triggering_signals": _s(exp.triggering_signals),
+                "source_anomalies": _s(exp.source_anomalies),
+                "hypothesis_title": _s(exp.title),
+                "hypothesis_statement": _s(exp.hypothesis_statement),
+                "research_question": _s(exp.research_question),
+                "ai_hypothesis_confidence": _s(exp.ai_confidence),
+                "expected_behavior": _s(exp.expected_behavior),
+                "holding_period": _s(exp.holding_period),
+                "pipeline_outcome": _s(exp.pipeline_outcome),
+                "duplicate_similarity": _s(exp.duplicate_similarity),
+                "duplicate_hypothesis_id": _s(exp.duplicate_hypothesis_id),
+                "backtest_status": _s(
+                    "COMPLETED" if exp.reached_backtest else exp.pipeline_outcome
+                ),
+                "experiment_design_summary": _s(exp.experiment_design),
+                "entry_conditions": _s(exp.entry_conditions),
+                "exit_conditions": _s(exp.exit_conditions),
+                "historical_test_period": _s(period),
+                "benchmark": _s(exp.benchmark),
+                "transaction_cost_bps": _s(exp.transaction_cost_bps),
+                "validation_score": _s(exp.validation_score),
+                "classification": _s(exp.classification),
+                "total_return": _s(m.total_return if m else None),
+                "cagr": _s(m.cagr if m else None),
+                "sharpe_ratio": _s(m.sharpe if m else None),
+                "sortino_ratio": _s(m.sortino if m else None),
+                "max_drawdown": _s(m.max_drawdown if m else None),
+                "win_rate": _s(m.win_rate if m else None),
+                "trade_count": _s(m.n_trades if m else None),
+                "average_trade_return": _s(m.average_trade_return if m else None),
+                "volatility": _s(m.volatility if m else None),
+                "benchmark_return": _s(m.benchmark_return if m else None),
+                "excess_return": _s(m.excess_return if m else None),
+                "critic_strengths": _s(exp.strengths),
+                "critic_weaknesses": _s(exp.weaknesses),
+                "risk_flags": _s(exp.risk_flags),
+                "recommended_next_steps": _s(exp.recommended_next_steps),
+                "ai_research_conclusion": _s(exp.final_assessment),
+                "ai_learning": _s(learning_by_title.get(exp.title)),
+                "followup_title": _s(exp.followup_title),
+                "followup_research_question": _s(exp.followup_question),
+                "followup_priority": _s(exp.followup_priority),
+                "followup_status": _s(exp.followup_status),
+            }
         )
-
-        row = {
-            "run_id": _s(run.id),
-            "run_date": _s(run_date),
-            "run_trigger": _s(run.trigger),
-            "research_type": _s(
-                payload.get("research_type")
-                or (
-                    "FOLLOW_UP"
-                    if (h.parent_hypothesis_id or int(h.research_generation or 0) > 0)
-                    else "NEW"
-                )
-            ),
-            "research_thread_id": _s(payload.get("research_thread_id")),
-            "hypothesis_id": _s(h.id),
-            "parent_hypothesis_id": _s(h.parent_hypothesis_id or payload.get("parent_hypothesis_id")),
-            "root_hypothesis_id": _s(
-                h.root_hypothesis_id or payload.get("root_hypothesis_id") or h.id
-            ),
-            "research_generation": _s(
-                h.research_generation
-                if h.research_generation is not None
-                else payload.get("research_generation", 0)
-            ),
-            "recommendation_id": _s(payload.get("recommendation_id")),
-            "queue_item_id": _s(payload.get("queue_item_id")),
-            "selection_reason": _s(payload.get("selection_reason")),
-            "symbol": _s(symbol),
-            "opportunity_score": _s(opp.opportunity_score if opp else None),
-            "opportunity_priority": _s(opp.priority if opp else None),
-            "source_anomalies": _s(payload.get("source_anomalies") or []),
-            "hypothesis_title": _s(h.title),
-            "hypothesis_statement": _s(payload.get("hypothesis_statement")),
-            "ai_hypothesis_confidence": _s(h.confidence),
-            "pipeline_outcome": _s(h.pipeline_outcome),
-            "duplicate_similarity": _s(mem.get("similarity_score")),
-            "duplicate_hypothesis_id": _s(dup_id),
-            "backtest_status": _s(backtest_status),
-            "validation_score": _s(
-                ev.validation_score if ev else ev_payload.get("validation_score")
-            ),
-            "classification": _s(classification),
-            "total_return": _s(metrics.get("total_return")),
-            "cagr": _s(metrics.get("cagr")),
-            "sharpe_ratio": _s(metrics.get("sharpe")),
-            "sortino_ratio": _s(metrics.get("sortino")),
-            "max_drawdown": _s(metrics.get("max_drawdown")),
-            "win_rate": _s(metrics.get("win_rate")),
-            "trade_count": _s(metrics.get("n_trades")),
-            "average_trade_return": _s(metrics.get("average_trade_return")),
-            "volatility": _s(metrics.get("volatility")),
-            "benchmark_return": _s(metrics.get("benchmark_return")),
-            "excess_return": _s(metrics.get("excess_return")),
-            "critic_strengths": _s(ev_payload.get("strengths") or []),
-            "critic_weaknesses": _s(ev_payload.get("weaknesses") or []),
-            "risk_flags": _s(ev_payload.get("risk_flags") or []),
-            "recommended_next_steps": _s(ev_payload.get("recommended_next_steps") or []),
-            "ai_research_conclusion": _s(
-                report_payload.get("final_assessment")
-                or report_payload.get("classification_rationale")
-                or h.pipeline_reason
-            ),
-        }
-        rows.append(row)
     return rows
 
 

@@ -908,7 +908,7 @@ async def complete_node(state: GraphState, session: AsyncSession) -> GraphState:
             research_run_id=str(run_id),
             error=str(exc),
         )
-    # Post-run CSV export — never fail the research run
+    # Post-run CSV + PDF exports — never fail the research run
     try:
         from app.services.exports.csv_exporter import export_research_run_csv
 
@@ -916,6 +916,16 @@ async def complete_node(state: GraphState, session: AsyncSession) -> GraphState:
     except Exception as exc:  # noqa: BLE001
         logger.exception(
             "csv_export_after_complete_failed",
+            research_run_id=str(run_id),
+            error=str(exc),
+        )
+    try:
+        from app.services.exports.pdf_exporter import export_research_run_pdf
+
+        await export_research_run_pdf(session, run_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception(
+            "pdf_export_after_complete_failed",
             research_run_id=str(run_id),
             error=str(exc),
         )

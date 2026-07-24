@@ -1,0 +1,423 @@
+"""Canonical research report data shared by dashboard brief and PDF export."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.db.models import (
+    HypothesisRecord,
+    ResearchPlanRecord,
+    ResearchQueueRecord,
+    ResearchRecommendation,
+    ResearchRun,
+    ResearchThreadRecord,
+)
+from app.schemas.agents import ResearchBrief
+from app.schemas.domain import (
+    AutonomousResearchSummary,
+    BriefOpportunity,
+    MarketObservation,
+    PerformanceMetrics,
+    RecommendedResearch,
+    ResearchLearning,
+    ResearchLearningLoop,
+    ResearchQueueItem,
+    ResearchRunCounts,
+    ResearchThread,
+    WhatHappensNext,
+)
+from app.services.brief import assemble_research_brief
+from app.services.followup.queue import queue_item_from_row
+from app.services.followup.threads import thread_from_row
+
+
+class ExperimentSection(BaseModel):
+    """One hypothesis / experiment for PDF and shared reporting."""
+
+    hypothesis_id: UUID
+    title: str
+    symbol: str | None = None
+    asset_universe: list[str] = Field(default_factory=list)
+    research_type: str = "NEW"
+    research_generation: int = 0
+    parent_hypothesis_id: UUID | None = None
+    root_hypothesis_id: UUID | None = None
+    parent_title: str | None = None
+    recommendation_id: UUID | None = None
+    queue_item_id: str | None = None
+    selection_reason: str | None = None
+    ai_confidence: float | None = None
+    hypothesis_statement: str = ""
+    rationale: str = ""
+    expected_behavior: str = ""
+    holding_period: int | None = None
+    research_question: str | None = None
+    pipeline_outcome: str | None = None
+    pipeline_reason: str | None = None
+    skipped_duplicate: bool = False
+    duplicate_note: str | None = None
+    duplicate_similarity: float | None = None
+    duplicate_hypothesis_id: str | None = None
+    previous_classification: str | None = None
+    # Plan / design
+    backtest_start: str | None = None
+    backtest_end: str | None = None
+    entry_conditions: list[str] = Field(default_factory=list)
+    exit_conditions: list[str] = Field(default_factory=list)
+    benchmark: str | None = None
+    transaction_cost_bps: float | None = None
+    validation_method: str | None = None
+    # Results
+    reached_backtest: bool = False
+    metrics: PerformanceMetrics | None = None
+    validation_score: int | None = None
+    classification: str | None = None
+    strengths: list[str] = Field(default_factory=list)
+    weaknesses: list[str] = Field(default_factory=list)
+    risk_flags: list[str] = Field(default_factory=list)
+    recommended_next_steps: list[str] = Field(default_factory=list)
+    why_investigated: str | None = None
+    experiment_design: str | None = None
+    critic_evaluation: str | None = None
+    final_assessment: str | None = None
+    opportunity_summary: str | None = None
+    opportunity_score: int | None = None
+    opportunity_priority: str | None = None
+    triggering_signals: list[str] = Field(default_factory=list)
+    source_anomalies: list[str] = Field(default_factory=list)
+    followup_title: str | None = None
+    followup_question: str | None = None
+    followup_priority: str | None = None
+    followup_status: str | None = None
+    thread_id: UUID | None = None
+    thread_status: str | None = None
+    equity_curve: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ResearchReportData(BaseModel):
+    """Canonical report payload for brief + PDF (and future delivery)."""
+
+    research_run_id: UUID
+    trigger: str
+    state: str
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    headline: str = ""
+    executive_summary: str = ""
+    counts: ResearchRunCounts = Field(default_factory=ResearchRunCounts)
+    autonomous_research: AutonomousResearchSummary | None = None
+    market_observations: list[MarketObservation] = Field(default_factory=list)
+    brief_opportunities: list[BriefOpportunity] = Field(default_factory=list)
+    experiments: list[ExperimentSection] = Field(default_factory=list)
+    what_the_ai_learned: list[ResearchLearning] = Field(default_factory=list)
+    duplicate_research_note: str | None = None
+    recommendations: list[RecommendedResearch] = Field(default_factory=list)
+    learning_loops: list[ResearchLearningLoop] = Field(default_factory=list)
+    what_happens_next: WhatHappensNext | None = None
+    research_outcomes: dict[str, list[Any]] = Field(default_factory=dict)
+    threads: list[ResearchThread] = Field(default_factory=list)
+    queue_items: list[ResearchQueueItem] = Field(default_factory=list)
+    memory_skips: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def _condition_lines(rules: dict[str, Any] | None) -> list[str]:
+    if not rules:
+        return []
+    conditions = rules.get("conditions") or []
+    lines: list[str] = []
+    for c in conditions:
+        if isinstance(c, dict):
+            feature = c.get("feature", "?")
+            op = c.get("operator", "?")
+            value = c.get("value", "?")
+            high = c.get("value_high")
+            if high is not None:
+                lines.append(f"{feature} {op} {value}–{high}")
+            else:
+                lines.append(f"{feature} {op} {value}")
+        else:
+            lines.append(str(c))
+    logic = rules.get("logic")
+    if logic and lines:
+        return [f"({f' {logic} '.join(lines)})"]
+    return lines
+
+
+async def build_research_report_data(
+    session: AsyncSession,
+    run_id: UUID,
+    *,
+    persist_recommendations: bool = False,
+) -> ResearchReportData:
+    """
+    Build the canonical report from the same brief assembler the dashboard uses,
+    enriched with per-hypothesis experiment detail for PDF/CSV.
+    """
+    brief: ResearchBrief = await assemble_research_brief(
+        session, run_id, persist_recommendations=persist_recommendations
+    )
+    run = await session.get(ResearchRun, run_id)
+    if run is None:
+        raise ValueError("Research run not found")
+
+    hyp_rows = (
+        await session.execute(
+            select(HypothesisRecord)
+            .where(HypothesisRecord.research_run_id == run_id)
+            .options(
+                selectinload(HypothesisRecord.backtest_result),
+                selectinload(HypothesisRecord.evaluation),
+                selectinload(HypothesisRecord.report),
+                selectinload(HypothesisRecord.plan),
+            )
+            .order_by(HypothesisRecord.created_at.asc())
+        )
+    ).scalars().all()
+
+    # Recommendations by source hypothesis
+    rec_by_hyp: dict[str, ResearchRecommendation] = {}
+    rec_rows = (
+        await session.execute(
+            select(ResearchRecommendation).where(
+                ResearchRecommendation.research_run_id == run_id
+            )
+        )
+    ).scalars().all()
+    for r in rec_rows:
+        if r.source_hypothesis_id:
+            rec_by_hyp[str(r.source_hypothesis_id)] = r
+
+    thread_by_root: dict[str, ResearchThreadRecord] = {}
+    thread_rows = (await session.execute(select(ResearchThreadRecord))).scalars().all()
+    for t in thread_rows:
+        thread_by_root[str(t.root_hypothesis_id)] = t
+
+    title_by_id = {str(h.id): h.title for h in hyp_rows}
+    experiments: list[ExperimentSection] = []
+    memory_skips: list[dict[str, Any]] = []
+
+    for h in hyp_rows:
+        payload = h.payload or {}
+        universe = list(payload.get("asset_universe") or [])
+        symbol = universe[0] if universe else None
+        mem = h.memory_metadata or payload.get("memory_metadata") or {}
+        if not isinstance(mem, dict):
+            mem = {}
+
+        plan_payload: dict[str, Any] = {}
+        plan: ResearchPlanRecord | None = h.plan
+        if plan and plan.payload:
+            plan_payload = plan.payload
+
+        report_payload = (h.report.payload if h.report else None) or {}
+        ev_payload = (h.evaluation.payload if h.evaluation else None) or {}
+        metrics = None
+        equity: list[dict[str, Any]] = []
+        if h.backtest_result:
+            try:
+                metrics = PerformanceMetrics.model_validate(h.backtest_result.metrics or {})
+            except Exception:  # noqa: BLE001
+                metrics = None
+            equity = list(h.backtest_result.equity_curve or [])
+
+        skipped = (h.pipeline_outcome or "") == "SKIPPED_DUPLICATE"
+        dup_note = None
+        similar = mem.get("similar_hypothesis_ids") or mem.get("duplicate_hypothesis_ids") or []
+        dup_id = str(similar[0]) if similar else mem.get("duplicate_hypothesis_id")
+        if skipped:
+            dup_note = (
+                "Skipped because substantially similar research already exists "
+                "in Research Memory."
+            )
+            prev_title = title_by_id.get(str(similar[0])) if similar else None
+            memory_skips.append(
+                {
+                    "hypothesis_title": h.title,
+                    "outcome": "SKIPPED_DUPLICATE",
+                    "previous_title": prev_title,
+                    "previous_classification": mem.get("previous_classification"),
+                    "similarity_score": mem.get("similarity_score"),
+                    "previous_research_date": mem.get("previous_research_date"),
+                }
+            )
+
+        follow = rec_by_hyp.get(str(h.id))
+        root_id = str(h.root_hypothesis_id or h.id)
+        thread = thread_by_root.get(root_id)
+
+        entry = _condition_lines(plan_payload.get("entry_rules"))
+        exit_ = _condition_lines(plan_payload.get("exit_rules"))
+        if plan_payload.get("exit_rules", {}).get("max_holding_period"):
+            exit_.append(
+                f"max holding period {plan_payload['exit_rules']['max_holding_period']} days"
+            )
+
+        matched_brief = next(
+            (
+                b
+                for b in brief.brief_opportunities
+                if str(b.opportunity.opportunity_id)
+                == str(payload.get("source_opportunity_id") or h.opportunity_id)
+            ),
+            None,
+        )
+
+        experiments.append(
+            ExperimentSection(
+                hypothesis_id=h.id,
+                title=h.title,
+                symbol=symbol,
+                asset_universe=universe,
+                research_type=str(
+                    payload.get("research_type")
+                    or (
+                        "FOLLOW_UP"
+                        if h.parent_hypothesis_id or int(h.research_generation or 0) > 0
+                        else "NEW"
+                    )
+                ),
+                research_generation=int(h.research_generation or 0),
+                parent_hypothesis_id=h.parent_hypothesis_id,
+                root_hypothesis_id=h.root_hypothesis_id or h.id,
+                parent_title=title_by_id.get(str(h.parent_hypothesis_id))
+                if h.parent_hypothesis_id
+                else None,
+                recommendation_id=UUID(str(payload["recommendation_id"]))
+                if payload.get("recommendation_id")
+                else (follow.id if follow else None),
+                queue_item_id=str(payload.get("queue_item_id") or "") or None,
+                selection_reason=str(payload.get("selection_reason") or "") or None,
+                ai_confidence=h.confidence,
+                hypothesis_statement=str(payload.get("hypothesis_statement") or ""),
+                rationale=str(payload.get("rationale") or ""),
+                expected_behavior=str(payload.get("expected_behavior") or ""),
+                holding_period=payload.get("holding_period")
+                or plan_payload.get("holding_period"),
+                research_question=payload.get("research_question")
+                or report_payload.get("research_question"),
+                pipeline_outcome=h.pipeline_outcome,
+                pipeline_reason=h.pipeline_reason,
+                skipped_duplicate=skipped,
+                duplicate_note=dup_note,
+                duplicate_similarity=mem.get("similarity_score"),
+                duplicate_hypothesis_id=str(dup_id) if dup_id else None,
+                previous_classification=mem.get("previous_classification"),
+                backtest_start=str(plan_payload.get("backtest_start") or "") or None,
+                backtest_end=str(plan_payload.get("backtest_end") or "") or None,
+                entry_conditions=entry,
+                exit_conditions=exit_,
+                benchmark=plan_payload.get("benchmark") or payload.get("benchmark"),
+                transaction_cost_bps=plan_payload.get("transaction_cost_bps"),
+                validation_method=(
+                    "Walk-forward"
+                    if (plan_payload.get("walk_forward") or {}).get("enabled")
+                    else "In-sample backtest"
+                ),
+                reached_backtest=h.backtest_result is not None,
+                metrics=metrics,
+                validation_score=(
+                    h.evaluation.validation_score if h.evaluation else None
+                ),
+                classification=(
+                    (h.evaluation.status if h.evaluation else None)
+                    or h.pipeline_outcome
+                ),
+                strengths=list(ev_payload.get("strengths") or report_payload.get("strengths") or []),
+                weaknesses=list(
+                    ev_payload.get("weaknesses") or report_payload.get("weaknesses") or []
+                ),
+                risk_flags=list(
+                    ev_payload.get("risk_flags") or report_payload.get("risk_flags") or []
+                ),
+                recommended_next_steps=list(
+                    ev_payload.get("recommended_next_steps")
+                    or report_payload.get("recommended_next_steps")
+                    or []
+                ),
+                why_investigated=report_payload.get("why_investigated"),
+                experiment_design=report_payload.get("experiment_design"),
+                critic_evaluation=report_payload.get("critic_evaluation"),
+                final_assessment=report_payload.get("final_assessment")
+                or report_payload.get("classification_rationale"),
+                opportunity_summary=(
+                    matched_brief.opportunity.summary if matched_brief else None
+                ),
+                opportunity_score=(
+                    matched_brief.opportunity.opportunity_score if matched_brief else None
+                ),
+                opportunity_priority=(
+                    matched_brief.opportunity.priority.value if matched_brief else None
+                ),
+                triggering_signals=(
+                    list(matched_brief.opportunity.signal_highlights)
+                    if matched_brief
+                    else []
+                ),
+                source_anomalies=[str(x) for x in (payload.get("source_anomalies") or [])],
+                followup_title=follow.title if follow else None,
+                followup_question=follow.research_question if follow else None,
+                followup_priority=follow.priority if follow else None,
+                followup_status=follow.status if follow else None,
+                thread_id=thread.id if thread else None,
+                thread_status=thread.status if thread else None,
+                equity_curve=equity,
+            )
+        )
+
+    queue_rows = (
+        await session.execute(
+            select(ResearchQueueRecord)
+            .where(
+                ResearchQueueRecord.source_research_run_id == run_id
+            )
+            .order_by(ResearchQueueRecord.queued_at.desc())
+        )
+    ).scalars().all()
+    # Also include queue items linked via recommendations of this run
+    if not queue_rows and rec_rows:
+        rec_ids = [r.id for r in rec_rows]
+        queue_rows = (
+            await session.execute(
+                select(ResearchQueueRecord)
+                .where(ResearchQueueRecord.recommendation_id.in_(rec_ids))
+                .order_by(ResearchQueueRecord.queued_at.desc())
+            )
+        ).scalars().all()
+
+    related_threads = [
+        thread_from_row(t)
+        for t in thread_rows
+        if str(t.source_research_run_id) == str(run_id)
+        or str(t.root_hypothesis_id) in {str(h.root_hypothesis_id or h.id) for h in hyp_rows}
+    ]
+
+    return ResearchReportData(
+        research_run_id=run_id,
+        trigger=run.trigger,
+        state=run.state,
+        started_at=run.started_at,
+        completed_at=run.completed_at,
+        headline=brief.headline,
+        executive_summary=brief.executive_summary,
+        counts=brief.counts,
+        autonomous_research=brief.autonomous_research,
+        market_observations=brief.market_observations,
+        brief_opportunities=brief.brief_opportunities,
+        experiments=experiments,
+        what_the_ai_learned=brief.what_the_ai_learned,
+        duplicate_research_note=brief.duplicate_research_note,
+        recommendations=brief.recommendations,
+        learning_loops=brief.learning_loops,
+        what_happens_next=brief.what_happens_next,
+        research_outcomes=brief.research_outcomes,
+        threads=related_threads,
+        queue_items=[queue_item_from_row(q) for q in queue_rows],
+        memory_skips=memory_skips,
+    )

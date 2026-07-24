@@ -100,9 +100,30 @@ async def get_research_run_activity(
 
 
 @router.get("/{run_id}/export")
-async def download_research_run_export(
+@router.get("/{run_id}/export/csv")
+async def download_research_run_csv_export(
     run_id: UUID,
     db: AsyncSession = Depends(get_db),
+) -> FileResponse:
+    return await _download_export(db, run_id, export_type="CSV", media_type="text/csv")
+
+
+@router.get("/{run_id}/export/pdf")
+async def download_research_run_pdf_export(
+    run_id: UUID,
+    db: AsyncSession = Depends(get_db),
+) -> FileResponse:
+    return await _download_export(
+        db, run_id, export_type="PDF", media_type="application/pdf"
+    )
+
+
+async def _download_export(
+    db: AsyncSession,
+    run_id: UUID,
+    *,
+    export_type: str,
+    media_type: str,
 ) -> FileResponse:
     run = await svc.get_research_run(db, run_id)
     if run is None:
@@ -113,7 +134,7 @@ async def download_research_run_export(
             select(ResearchExport)
             .where(
                 ResearchExport.research_run_id == run_id,
-                ResearchExport.export_type == "CSV",
+                ResearchExport.export_type == export_type,
                 ResearchExport.status == "SUCCEEDED",
             )
             .order_by(ResearchExport.created_at.desc())
@@ -121,7 +142,10 @@ async def download_research_run_export(
         )
     ).scalar_one_or_none()
     if export is None:
-        raise HTTPException(status_code=404, detail="No CSV export found for this research run")
+        raise HTTPException(
+            status_code=404,
+            detail=f"No {export_type} export found for this research run",
+        )
 
     path = Path(export.file_path)
     if not path.is_file():
@@ -130,12 +154,13 @@ async def download_research_run_export(
     return FileResponse(
         path=path,
         filename=export.file_name,
-        media_type="text/csv",
+        media_type=media_type,
     )
 
 
 @router.post("/{run_id}/export")
-async def regenerate_research_run_export(
+@router.post("/{run_id}/export/csv")
+async def regenerate_research_run_csv_export(
     run_id: UUID,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -148,6 +173,31 @@ async def regenerate_research_run_export(
     return {
         "export_id": str(export.id),
         "research_run_id": str(run_id),
+        "export_type": export.export_type,
+        "file_name": export.file_name,
+        "file_path": export.file_path,
+        "status": export.status,
+        "error": export.error,
+    }
+
+
+@router.post("/{run_id}/export/pdf")
+async def regenerate_research_run_pdf_export(
+    run_id: UUID,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    from app.services.exports.pdf_exporter import export_research_run_pdf
+
+    run = await svc.get_research_run(db, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Research run not found")
+
+    export = await export_research_run_pdf(db, run_id)
+    await db.commit()
+    return {
+        "export_id": str(export.id),
+        "research_run_id": str(run_id),
+        "export_type": export.export_type,
         "file_name": export.file_name,
         "file_path": export.file_path,
         "status": export.status,
