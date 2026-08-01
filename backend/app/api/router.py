@@ -6,6 +6,7 @@ from app.api.routes import (
     anomalies,
     health,
     hypotheses,
+    market_bars,
     opportunities,
     reports,
     research_queue,
@@ -22,3 +23,4 @@ api_router.include_router(hypotheses.router)
 api_router.include_router(reports.router)
 api_router.include_router(scheduler.router)
 api_router.include_router(research_queue.router)
+api_router.include_router(market_bars.router)

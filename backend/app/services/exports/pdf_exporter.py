@@ -1,4 +1,4 @@
-"""PDF exporter — institutional-style AI Quant Research Report."""
+"""PDF exporter — one-page AI Quant Research Brief."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.models import ResearchExport, ResearchRun
 from app.logging_config import get_logger
-from app.services.exports.report_data import ResearchReportData, build_research_report_data
+from app.services.exports.report_data import ExperimentSection, ResearchReportData, build_research_report_data
 
 logger = get_logger(__name__)
 
@@ -22,6 +22,13 @@ OPPORTUNITY_SCORE_DISCLAIMER = (
     "conditions. It does not represent expected return, investment quality, or "
     "probability of strategy success."
 )
+
+_CLASS_RANK = {
+    "PROMISING": 0,
+    "NEEDS_MORE_RESEARCH": 1,
+    "INSUFFICIENT_EVIDENCE": 2,
+    "REJECTED": 3,
+}
 
 
 def build_pdf_filename(run_id: UUID, run_date: date | None = None) -> str:
@@ -65,398 +72,393 @@ def _num(value: float | None, digits: int = 2) -> str:
     return f"{value:.{digits}f}"
 
 
-class ResearchReportPDF(FPDF):
+def _clip(text: str | None, limit: int) -> str:
+    s = (text or "").strip()
+    if len(s) <= limit:
+        return s
+    return s[: max(0, limit - 3)].rstrip() + "..."
+
+
+def _pick_featured(experiments: list[ExperimentSection]) -> ExperimentSection | None:
+    completed = [e for e in experiments if e.reached_backtest]
+    if not completed:
+        return None
+
+    def key(e: ExperimentSection) -> tuple:
+        cls = (e.classification or e.pipeline_outcome or "").upper()
+        score = e.validation_score if e.validation_score is not None else -1
+        excess = abs(e.metrics.excess_return) if e.metrics else 0.0
+        return (_CLASS_RANK.get(cls, 9), -score, -excess)
+
+    return sorted(completed, key=key)[0]
+
+
+class ResearchBriefPDF(FPDF):
     def __init__(self, run_date: str) -> None:
         super().__init__(orientation="P", unit="mm", format="A4")
         self.run_date = run_date
-        self.set_auto_page_break(auto=True, margin=18)
-        self.set_margins(16, 16, 16)
-
-    def header(self) -> None:
-        if self.page_no() == 1:
-            return
-        self.set_font("Helvetica", "I", 8)
-        self.set_text_color(100, 100, 100)
-        half = self.epw / 2
-        self.cell(half, 6, _safe("Quant Lab  |  AI Quant Research Report"), align="L")
-        self.cell(half, 6, _safe(self.run_date), align="R", new_x="LMARGIN", new_y="NEXT")
-        self.set_draw_color(200, 200, 200)
-        self.line(16, self.get_y(), 194, self.get_y())
-        self.ln(4)
+        self.set_auto_page_break(auto=True, margin=14)
+        self.set_margins(14, 12, 14)
 
     def footer(self) -> None:
-        self.set_y(-14)
-        self.set_font("Helvetica", "I", 8)
-        self.set_text_color(120, 120, 120)
-        self.cell(0, 8, f"Page {self.page_no()}/{{nb}}", align="C")
+        self.set_y(-11)
+        self.set_font("Helvetica", "I", 7)
+        self.set_text_color(130, 130, 130)
+        self.cell(
+            0,
+            6,
+            _safe(
+                "Research only · no trading · historical results do not guarantee future performance"
+            ),
+            align="C",
+        )
 
-    def section_title(self, title: str) -> None:
-        self.ln(3)
-        if self.get_y() > 250:
-            self.add_page()
-        self.set_font("Helvetica", "B", 13)
-        self.set_text_color(20, 20, 20)
-        self.cell(0, 8, _safe(title), new_x="LMARGIN", new_y="NEXT")
-        self.set_draw_color(40, 40, 40)
-        self.line(16, self.get_y(), 80, self.get_y())
+    def h_rule(self) -> None:
+        self.set_draw_color(210, 210, 210)
+        y = self.get_y()
+        self.line(14, y, 196, y)
         self.ln(3)
 
-    def subsection(self, title: str) -> None:
-        if self.get_y() > 255:
-            self.add_page()
-        self.set_font("Helvetica", "B", 10)
+    def section(self, title: str) -> None:
+        self.ln(1.5)
+        self.set_font("Helvetica", "B", 9)
         self.set_text_color(30, 30, 30)
-        self.cell(0, 7, _safe(title), new_x="LMARGIN", new_y="NEXT")
+        self.cell(0, 5, _safe(title.upper()), new_x="LMARGIN", new_y="NEXT")
+        self.set_draw_color(45, 45, 45)
+        self.line(14, self.get_y(), 52, self.get_y())
+        self.ln(2)
 
-    def body(self, text: str, *, size: int = 9) -> None:
+    def body(self, text: str, *, size: int = 9, leading: float = 4.4) -> None:
         self.set_x(self.l_margin)
         self.set_font("Helvetica", "", size)
         self.set_text_color(40, 40, 40)
-        self.multi_cell(0, 5, _safe(text), new_x="LMARGIN", new_y="NEXT")
-        self.ln(1)
+        self.multi_cell(0, leading, _safe(text), new_x="LMARGIN", new_y="NEXT")
 
     def muted(self, text: str) -> None:
         self.set_x(self.l_margin)
-        self.set_font("Helvetica", "I", 8)
+        self.set_font("Helvetica", "I", 7.5)
         self.set_text_color(110, 110, 110)
-        self.multi_cell(0, 4.5, _safe(text), new_x="LMARGIN", new_y="NEXT")
-        self.ln(1)
-
-    def kv(self, label: str, value: str) -> None:
-        self.set_x(self.l_margin)
-        label_w = 48
-        self.set_font("Helvetica", "B", 8)
-        self.set_text_color(80, 80, 80)
-        self.cell(label_w, 5, _safe(label))
-        self.set_font("Helvetica", "", 8)
-        self.set_text_color(30, 30, 30)
-        self.multi_cell(
-            self.epw - label_w,
-            5,
-            _safe(value) or "-",
-            new_x="LMARGIN",
-            new_y="NEXT",
-        )
+        self.multi_cell(0, 3.8, _safe(text), new_x="LMARGIN", new_y="NEXT")
 
     def bullet(self, text: str) -> None:
         self.set_x(self.l_margin)
-        self.set_font("Helvetica", "", 9)
+        self.set_font("Helvetica", "", 8.5)
         self.set_text_color(40, 40, 40)
-        self.multi_cell(0, 5, _safe(f"- {text}"), new_x="LMARGIN", new_y="NEXT")
+        self.multi_cell(0, 4.0, _safe(f"- {text}"), new_x="LMARGIN", new_y="NEXT")
+
+    def metric_row(self, items: list[tuple[str, str]]) -> None:
+        """Compact label/value chips across the page width."""
+        if not items:
+            return
+        col_w = self.epw / len(items)
+        y0 = self.get_y()
+        for i, (label, value) in enumerate(items):
+            x = self.l_margin + i * col_w
+            self.set_xy(x, y0)
+            self.set_font("Helvetica", "", 6.5)
+            self.set_text_color(120, 120, 120)
+            self.cell(col_w, 3.2, _safe(label.upper()))
+            self.set_xy(x, y0 + 3.2)
+            self.set_font("Helvetica", "B", 9)
+            self.set_text_color(25, 25, 25)
+            self.cell(col_w, 4.5, _safe(value))
+        self.set_y(y0 + 8.5)
+
+
+def _draw_equity_chart(
+    pdf: FPDF,
+    equity_curve: list[dict[str, Any]],
+    *,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+) -> None:
+    """Simple strategy vs benchmark equity chart using fpdf primitives."""
+    points = [
+        p
+        for p in equity_curve
+        if isinstance(p, dict)
+        and isinstance(p.get("equity"), (int, float))
+        and isinstance(p.get("benchmark_equity"), (int, float))
+    ]
+    if len(points) < 2:
+        pdf.set_xy(x, y + h / 2 - 2)
+        pdf.set_font("Helvetica", "I", 8)
+        pdf.set_text_color(130, 130, 130)
+        pdf.cell(w, 4, "Equity curve unavailable", align="C")
+        return
+
+    # Downsample for drawing performance / clarity
+    max_pts = 160
+    if len(points) > max_pts:
+        step = len(points) / max_pts
+        points = [points[int(i * step)] for i in range(max_pts)]
+
+    eq = [float(p["equity"]) for p in points]
+    bench = [float(p["benchmark_equity"]) for p in points]
+    vals = eq + bench
+    lo, hi = min(vals), max(vals)
+    pad = (hi - lo) * 0.08 if hi > lo else 0.02
+    lo -= pad
+    hi += pad
+    span = hi - lo or 1.0
+
+    # Frame
+    pdf.set_draw_color(220, 220, 220)
+    pdf.set_fill_color(252, 252, 252)
+    pdf.rect(x, y, w, h, style="DF")
+
+    def px(i: int) -> float:
+        return x + (i / (len(points) - 1)) * w
+
+    def py(v: float) -> float:
+        return y + h - ((v - lo) / span) * h
+
+    # Max drawdown shading (strategy only)
+    peak = eq[0]
+    peak_i = 0
+    trough_i = 0
+    worst = 0.0
+    episode_peak = 0
+    for i, v in enumerate(eq):
+        if v >= peak:
+            peak = v
+            peak_i = i
+        dd = v / peak - 1.0 if peak else 0.0
+        if dd < worst:
+            worst = dd
+            trough_i = i
+            episode_peak = peak_i
+
+    if trough_i > episode_peak and worst < -0.001:
+        pdf.set_fill_color(255, 235, 235)
+        pdf.rect(
+            px(episode_peak),
+            y,
+            max(0.4, px(trough_i) - px(episode_peak)),
+            h,
+            style="F",
+        )
+
+    # Benchmark (gray)
+    pdf.set_draw_color(150, 150, 150)
+    pdf.set_line_width(0.25)
+    for i in range(1, len(points)):
+        pdf.line(px(i - 1), py(bench[i - 1]), px(i), py(bench[i]))
+
+    # Strategy (teal-ish dark)
+    pdf.set_draw_color(15, 118, 110)
+    pdf.set_line_width(0.45)
+    for i in range(1, len(points)):
+        pdf.line(px(i - 1), py(eq[i - 1]), px(i), py(eq[i]))
+
+    if trough_i > 0:
+        pdf.set_fill_color(220, 38, 38)
+        pdf.circle(px(trough_i), py(eq[trough_i]), 0.7, style="F")
+
+    # Legend
+    pdf.set_font("Helvetica", "", 6.5)
+    pdf.set_text_color(80, 80, 80)
+    pdf.set_xy(x + 1.5, y + 1)
+    pdf.cell(28, 3, "Strategy")
+    pdf.set_draw_color(15, 118, 110)
+    pdf.set_line_width(0.45)
+    pdf.line(x + 18, y + 2.4, x + 26, y + 2.4)
+    pdf.set_xy(x + 30, y + 1)
+    pdf.cell(30, 3, "Benchmark")
+    pdf.set_draw_color(150, 150, 150)
+    pdf.set_line_width(0.25)
+    pdf.line(x + 50, y + 2.4, x + 58, y + 2.4)
+    if worst < -0.001:
+        pdf.set_xy(x + 62, y + 1)
+        pdf.set_text_color(180, 60, 60)
+        pdf.cell(40, 3, _safe(f"Max DD {_pct(worst)}"))
+
+    pdf.set_line_width(0.2)
 
 
 def render_research_report_pdf(data: ResearchReportData) -> bytes:
-    """Render ResearchReportData to PDF bytes (no I/O)."""
+    """Render a shareable ~1-page research brief PDF."""
     run_date = (
         data.started_at.date().isoformat()
         if data.started_at
         else datetime.now(timezone.utc).date().isoformat()
     )
-    pdf = ResearchReportPDF(run_date=run_date)
-    pdf.alias_nb_pages()
+    pdf = ResearchBriefPDF(run_date=run_date)
     pdf.add_page()
 
-    # Cover / title
-    pdf.set_font("Helvetica", "B", 22)
+    # Masthead
+    pdf.set_font("Helvetica", "B", 16)
     pdf.set_text_color(15, 15, 15)
-    pdf.cell(0, 12, "QUANT LAB", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 14)
-    pdf.set_text_color(60, 60, 60)
-    pdf.cell(0, 8, "AI QUANT RESEARCH REPORT", new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(4)
-    pdf.set_draw_color(30, 30, 30)
-    pdf.line(16, pdf.get_y(), 194, pdf.get_y())
-    pdf.ln(6)
-
-    pdf.kv("Run Date", run_date)
-    pdf.kv("Research Run ID", str(data.research_run_id))
-    pdf.kv("Trigger", data.trigger)
-    pdf.kv("Run Status", data.state)
-    pdf.kv(
-        "Start Time",
-        data.started_at.isoformat() if data.started_at else "-",
+    pdf.cell(0, 7, "QUANT LAB", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 10)
+    pdf.set_text_color(70, 70, 70)
+    pdf.cell(0, 5, "AI Research Brief", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(1)
+    pdf.set_font("Helvetica", "", 7.5)
+    pdf.set_text_color(110, 110, 110)
+    short_id = str(data.research_run_id).replace("-", "")[:8]
+    pdf.cell(
+        0,
+        3.5,
+        _safe(f"{run_date}  ·  {data.trigger}  ·  {data.state}  ·  run {short_id}"),
+        new_x="LMARGIN",
+        new_y="NEXT",
     )
-    pdf.kv(
-        "Completion Time",
-        data.completed_at.isoformat() if data.completed_at else "-",
-    )
+    pdf.ln(2)
+    pdf.h_rule()
 
-    # Executive summary
-    pdf.section_title("EXECUTIVE SUMMARY")
-    pdf.body(data.executive_summary or data.headline or "No executive summary available.")
-    if data.autonomous_research and data.autonomous_research.summary:
-        pdf.muted(data.autonomous_research.summary)
+    # Executive takeaway
+    pdf.section("Executive Summary")
+    summary = data.executive_summary or data.headline or "No executive summary available."
+    pdf.body(_clip(summary, 420), size=9, leading=4.2)
+    if data.headline and data.headline != summary:
+        pdf.muted(data.headline)
 
-    # Run summary
-    pdf.section_title("RUN SUMMARY")
+    # Funnel snapshot
     c = data.counts
-    stats = [
-        ("Assets scanned", c.assets_analyzed),
-        ("Raw anomalies detected", c.anomalies_detected),
-        ("Research opportunities identified", c.opportunities_identified),
-        ("Hypotheses generated", c.hypotheses_generated),
-        ("Hypotheses advanced to backtesting", c.hypotheses_advanced_to_backtesting),
-        ("Backtests completed", c.strategies_backtested),
-        ("Promising", c.promising),
-        ("Needs more research", c.needs_more_research),
-        ("Rejected", c.rejected),
-        ("Insufficient evidence", c.insufficient_evidence),
-        ("Invalid hypotheses", c.invalid_hypotheses),
-        ("Duplicates skipped", c.duplicates_skipped),
-    ]
-    if data.autonomous_research:
-        stats.append(
-            ("Follow-up experiments completed", data.autonomous_research.followups_completed)
-        )
-    for label, value in stats:
-        pdf.kv(label, str(value))
+    pdf.section("Run Snapshot")
+    pdf.metric_row(
+        [
+            ("Assets", str(c.assets_analyzed)),
+            ("Anomalies", str(c.anomalies_detected)),
+            ("Opportunities", str(c.opportunities_identified)),
+            ("Hypotheses", str(c.hypotheses_generated)),
+            ("Backtested", str(c.strategies_backtested)),
+            (
+                "Outcomes",
+                f"P{c.promising} / N{c.needs_more_research} / "
+                f"I{c.insufficient_evidence} / R{c.rejected}",
+            ),
+        ]
+    )
+    if c.duplicates_skipped:
+        pdf.muted(f"{c.duplicates_skipped} near-duplicate hypotheses skipped via research memory.")
 
-    # Market observations
-    pdf.section_title("TODAY'S MARKET OBSERVATIONS")
-    if not data.market_observations:
+    # Market observations (top 3)
+    pdf.section("Market Observations")
+    obs = data.market_observations[:3]
+    if not obs:
         pdf.muted("No synthesized market observations for this run.")
-    for obs in data.market_observations:
-        pdf.subsection(f"{obs.symbol}  |  Research Opportunity Score {obs.research_opportunity_score}/100")
-        pdf.body(obs.statement)
-        if obs.signal_highlights:
-            pdf.muted("; ".join(obs.signal_highlights[:6]))
-
-    # Opportunities
-    pdf.section_title("TOP RESEARCH OPPORTUNITIES")
-    pdf.muted(OPPORTUNITY_SCORE_DISCLAIMER)
-    if not data.brief_opportunities:
-        pdf.muted("No research opportunities identified.")
-    for brief_opp in data.brief_opportunities[:8]:
-        opp = brief_opp.opportunity
-        pdf.subsection(
-            f"{opp.symbol}  |  Score {opp.opportunity_score}/100  |  {opp.priority.value}  |  {brief_opp.research_status.value}"
+    for o in obs:
+        pdf.bullet(
+            f"{o.symbol} (score {o.research_opportunity_score}/100) — "
+            + _clip(o.statement, 140)
         )
-        pdf.body(brief_opp.why_interesting or opp.summary)
-        if opp.signal_highlights:
-            pdf.muted("Signals: " + "; ".join(opp.signal_highlights[:5]))
-        pdf.muted(f"Hypotheses generated from this opportunity: {brief_opp.hypotheses_generated}")
+    if len(data.market_observations) > 3:
+        pdf.muted(f"+{len(data.market_observations) - 3} more on the dashboard")
 
-    # Hypotheses investigated
-    pdf.section_title("HYPOTHESES INVESTIGATED")
-    for exp in data.experiments:
-        pdf.subsection(exp.title)
-        pdf.kv("Symbol / Universe", ", ".join(exp.asset_universe) or (exp.symbol or "-"))
-        pdf.kv("Research Type", exp.research_type)
-        if exp.ai_confidence is not None:
-            pdf.kv("AI Hypothesis Confidence", f"{round(exp.ai_confidence * 100)}/100")
-        if exp.hypothesis_statement:
-            pdf.body(exp.hypothesis_statement)
-        if exp.rationale:
-            pdf.muted(f"Rationale: {exp.rationale}")
-        if exp.expected_behavior:
-            pdf.muted(f"Expected behavior: {exp.expected_behavior}")
-        if exp.holding_period:
-            pdf.kv("Holding Period", f"{exp.holding_period} trading days")
-        pdf.kv("Pipeline Outcome", exp.pipeline_outcome or "-")
-        if exp.skipped_duplicate:
-            pdf.body(exp.duplicate_note or "Skipped because substantially similar research already exists.")
-            if exp.duplicate_similarity is not None:
-                pdf.muted(f"Similarity score: {exp.duplicate_similarity:.2f}")
-        elif exp.pipeline_reason:
-            pdf.muted(exp.pipeline_reason)
+    # What the AI learned
+    pdf.section("What the AI Learned")
+    learnings = data.what_the_ai_learned[:3]
+    if not learnings:
+        pdf.muted("No completed-experiment learnings available.")
+    for learning in learnings:
+        label = learning.symbol or learning.hypothesis_title
+        cls = learning.classification.value if learning.classification else ""
+        prefix = f"{label}" + (f" [{cls}]" if cls else "")
+        pdf.bullet(f"{prefix} — {_clip(learning.statement, 160)}")
 
-    # Completed experiments
-    completed = [e for e in data.experiments if e.reached_backtest]
-    pdf.section_title("COMPLETED EXPERIMENTS")
-    if not completed:
+    # Featured experiment + chart
+    featured = _pick_featured(data.experiments)
+    pdf.section("Featured Experiment")
+    if featured is None:
         pdf.muted("No hypotheses reached backtesting in this run.")
-    for exp in completed:
-        if pdf.get_y() > 220:
-            pdf.add_page()
-        pdf.subsection(exp.title)
-        if exp.research_question:
-            pdf.kv("Research Question", exp.research_question)
-        if exp.why_investigated:
-            pdf.body(f"Why investigated: {exp.why_investigated}")
-        if exp.hypothesis_statement:
-            pdf.body(f"Hypothesis: {exp.hypothesis_statement}")
-
+    else:
+        cls = featured.classification or featured.pipeline_outcome or "-"
         pdf.set_font("Helvetica", "B", 9)
-        pdf.cell(0, 6, "Experiment Design", new_x="LMARGIN", new_y="NEXT")
-        pdf.kv("Asset universe", ", ".join(exp.asset_universe) or "-")
-        pdf.kv(
-            "Historical period",
-            f"{exp.backtest_start or '-'} to {exp.backtest_end or '-'}",
+        pdf.set_text_color(25, 25, 25)
+        pdf.cell(0, 4.5, _safe(_clip(featured.title, 90)), new_x="LMARGIN", new_y="NEXT")
+        pdf.muted(
+            f"{cls}"
+            + (
+                f"  ·  empirical {featured.validation_score}/100"
+                if featured.validation_score is not None
+                else ""
+            )
+            + (
+                f"  ·  {featured.backtest_start} to {featured.backtest_end}"
+                if featured.backtest_start and featured.backtest_end
+                else ""
+            )
+            + (f"  ·  bench {featured.benchmark}" if featured.benchmark else "")
         )
-        pdf.kv("Entry conditions", "; ".join(exp.entry_conditions) or "-")
-        pdf.kv("Exit conditions", "; ".join(exp.exit_conditions) or "-")
-        pdf.kv("Holding period", str(exp.holding_period or "-"))
-        pdf.kv("Benchmark", exp.benchmark or "-")
-        pdf.kv(
-            "Transaction costs",
-            f"{exp.transaction_cost_bps} bps" if exp.transaction_cost_bps is not None else "-",
-        )
-        pdf.kv("Validation method", exp.validation_method or "-")
+        if featured.hypothesis_statement:
+            pdf.body(_clip(featured.hypothesis_statement, 220), size=8, leading=3.8)
 
-        m = exp.metrics
-        pdf.set_font("Helvetica", "B", 9)
-        pdf.cell(0, 6, "Backtest Results", new_x="LMARGIN", new_y="NEXT")
+        m = featured.metrics
         if m:
-            pdf.kv("Total return", _pct(m.total_return))
-            pdf.kv("CAGR", _pct(m.cagr))
-            pdf.kv("Sharpe ratio", _num(m.sharpe))
-            pdf.kv("Sortino ratio", _num(m.sortino))
-            pdf.kv("Maximum drawdown", _pct(m.max_drawdown))
-            pdf.kv("Win rate", _pct(m.win_rate))
-            pdf.kv("Trade count", str(m.n_trades))
-            pdf.kv("Average trade return", _pct(m.average_trade_return))
-            pdf.kv("Volatility", _pct(m.volatility))
-            pdf.kv("Benchmark return", _pct(m.benchmark_return))
-            pdf.kv("Excess return", _pct(m.excess_return))
+            pdf.metric_row(
+                [
+                    ("Return", _pct(m.total_return)),
+                    ("Excess", _pct(m.excess_return)),
+                    ("Sharpe", _num(m.sharpe)),
+                    ("Max DD", _pct(m.max_drawdown)),
+                    ("Win rate", _pct(m.win_rate)),
+                    ("Trades", str(m.n_trades)),
+                ]
+            )
         else:
             pdf.muted("Metrics unavailable.")
 
-        pdf.set_font("Helvetica", "B", 9)
-        pdf.cell(0, 6, "Critic Assessment", new_x="LMARGIN", new_y="NEXT")
-        if exp.ai_confidence is not None:
-            pdf.kv("AI Hypothesis Confidence", f"{round(exp.ai_confidence * 100)}/100")
-        pdf.kv(
-            "Empirical Validation Score",
-            f"{exp.validation_score}/100" if exp.validation_score is not None else "-",
-        )
-        pdf.kv("Final Classification", exp.classification or "-")
-        if exp.strengths:
-            pdf.muted("Strengths: " + "; ".join(exp.strengths))
-        if exp.weaknesses:
-            pdf.muted("Weaknesses: " + "; ".join(exp.weaknesses))
-        if exp.risk_flags:
-            pdf.muted("Risk flags: " + "; ".join(exp.risk_flags))
-        if exp.recommended_next_steps:
-            pdf.muted("Recommended next steps: " + "; ".join(exp.recommended_next_steps))
-        if exp.final_assessment:
-            pdf.set_font("Helvetica", "B", 9)
-            pdf.cell(0, 6, "AI Research Conclusion", new_x="LMARGIN", new_y="NEXT")
-            pdf.body(exp.final_assessment)
-
-    # What the AI learned
-    pdf.section_title("WHAT THE AI LEARNED")
-    if not data.what_the_ai_learned:
-        pdf.muted("No completed-experiment learnings available.")
-    for learning in data.what_the_ai_learned:
-        label = learning.symbol or learning.hypothesis_title
-        cls = learning.classification.value if learning.classification else ""
-        pdf.subsection(f"{label}  {cls}".strip())
-        pdf.body(learning.statement)
-    if data.duplicate_research_note:
-        pdf.muted(data.duplicate_research_note)
-
-    # Recommended next research
-    pdf.section_title("RECOMMENDED NEXT RESEARCH")
-    if not data.recommendations:
-        pdf.muted("No follow-up recommendations were generated.")
-    for rec in data.recommendations:
-        pdf.subsection(f"{rec.title}  [{rec.status.value}]  Priority {rec.priority.value}")
-        pdf.body(rec.research_question)
-        pdf.muted(f"Rationale: {rec.rationale}")
-        pdf.muted(f"Proposed change: {rec.proposed_change}")
-        if rec.selection_reason:
-            pdf.muted(f"Selection: {rec.selection_reason}")
-
-    # Research lineage
-    pdf.section_title("RESEARCH LINEAGE")
-    if data.learning_loops:
-        for loop in data.learning_loops:
-            pdf.subsection(
-                f"{loop.symbol}  |  Research Opportunity Score {loop.research_opportunity_score}/100"
+        # Equity chart
+        chart_h = 32
+        if pdf.get_y() + chart_h + 28 < 285:
+            pdf.set_font("Helvetica", "", 7)
+            pdf.set_text_color(110, 110, 110)
+            pdf.cell(0, 3.5, "Equity vs benchmark", new_x="LMARGIN", new_y="NEXT")
+            _draw_equity_chart(
+                pdf,
+                featured.equity_curve,
+                x=pdf.l_margin,
+                y=pdf.get_y(),
+                w=pdf.epw,
+                h=chart_h,
             )
-            for step in loop.steps:
-                pdf.bullet(f"{step.kind.upper()}: {step.title}" + (f" — {step.detail}" if step.detail else ""))
-    elif data.threads:
-        for thread in data.threads:
-            pdf.subsection(f"{thread.symbol or 'Thread'} — {thread.title}")
-            pdf.kv("Status", thread.status.value)
-            pdf.kv("Experiments", str(thread.experiment_count))
-            pdf.kv("Current generation", str(thread.current_generation))
-            if thread.latest_classification:
-                pdf.kv(
-                    "Latest classification",
-                    thread.latest_classification.value
-                    if hasattr(thread.latest_classification, "value")
-                    else str(thread.latest_classification),
-                )
-            if thread.next_queued_title:
-                pdf.muted(f"Next queued: {thread.next_queued_title}")
-    else:
-        # Fall back to generation chain from experiments
-        by_root: dict[str, list] = {}
-        for exp in data.experiments:
-            # group by symbol + root via generation order
-            key = exp.symbol or exp.title
-            by_root.setdefault(key, []).append(exp)
-        wrote = False
-        for key, exps in by_root.items():
-            chained = sorted(exps, key=lambda e: e.research_generation)
-            if len(chained) < 2 and not any(e.research_type == "FOLLOW_UP" for e in chained):
-                continue
-            wrote = True
-            pdf.subsection(str(key))
-            for exp in chained:
-                pdf.bullet(
-                    f"Generation {exp.research_generation}: {exp.title} -> {exp.pipeline_outcome or exp.classification or '-'}"
-                )
-        if not wrote:
-            pdf.muted("No multi-generation research threads for this run.")
+            pdf.set_y(pdf.get_y() + chart_h + 1.5)
 
-    # Research memory
-    pdf.section_title("RESEARCH MEMORY ACTIVITY")
-    if data.duplicate_research_note:
-        pdf.body(data.duplicate_research_note)
-    if data.memory_skips:
-        for skip in data.memory_skips:
+        if featured.final_assessment:
+            pdf.body(_clip(featured.final_assessment, 220), size=8, leading=3.8)
+        elif featured.weaknesses:
+            pdf.muted("Weaknesses: " + "; ".join(featured.weaknesses[:2]))
+
+        others = [
+            e
+            for e in data.experiments
+            if e.reached_backtest and e.hypothesis_id != featured.hypothesis_id
+        ]
+        if others:
+            bits = []
+            for e in others[:3]:
+                label = e.classification or e.pipeline_outcome or "-"
+                bits.append(f"{_clip(e.title, 40)} ({label})")
+            pdf.muted("Also backtested: " + "; ".join(bits))
+
+    # Next research
+    pdf.section("Recommended Next")
+    recs = data.recommendations[:2]
+    if not recs:
+        if data.what_happens_next and data.what_happens_next.summary:
+            pdf.body(_clip(data.what_happens_next.summary, 200), size=8.5)
+        else:
+            pdf.muted("No follow-up recommendations were generated.")
+    else:
+        for rec in recs:
             pdf.bullet(
-                f"{skip.get('hypothesis_title')}: skipped"
-                + (
-                    f" (similar to prior '{skip.get('previous_title')}')"
-                    if skip.get("previous_title")
-                    else ""
-                )
-                + (
-                    f"; similarity {skip.get('similarity_score'):.2f}"
-                    if isinstance(skip.get("similarity_score"), (int, float))
-                    else ""
-                )
-                + (
-                    f"; prior classification {skip.get('previous_classification')}"
-                    if skip.get("previous_classification")
-                    else ""
-                )
+                f"{rec.title} [{rec.priority.value}] — "
+                + _clip(rec.research_question or rec.rationale, 140)
             )
-    elif not data.duplicate_research_note:
-        pdf.muted("No duplicate research skips recorded for this run.")
+        if len(data.recommendations) > 2:
+            pdf.muted(f"+{len(data.recommendations) - 2} more follow-ups on the dashboard")
 
-    # What happens next
-    pdf.section_title("WHAT HAPPENS NEXT?")
-    if data.what_happens_next:
-        pdf.body(data.what_happens_next.summary)
-        pdf.kv("Proposed", str(data.what_happens_next.proposed_count))
-        pdf.kv("Queued", str(data.what_happens_next.queued_count))
-        pdf.kv("Deferred", str(data.what_happens_next.deferred_count or 0))
-        pdf.kv("Awaiting results", str(data.what_happens_next.awaiting_results_count))
-        if data.what_happens_next.highest_priority_title:
-            pdf.muted(
-                "Highest-priority next experiment: "
-                + data.what_happens_next.highest_priority_title
-            )
-    else:
-        pdf.muted("No follow-up queue summary available.")
-
-    # Methodology
-    pdf.section_title("METHODOLOGY & DISCLAIMER")
-    pdf.body(
-        "Quant Lab uses AI agents to observe markets, form testable hypotheses, and "
-        "prioritize research. Quantitative calculations, feature engineering, and "
-        "backtests are deterministic and reproducible from persisted inputs. "
-        "Historical results do not guarantee future performance. "
-        "Research Opportunity Score is a measure of unusualness and information "
-        "richness for research prioritization — not an investment score, expected "
-        "return, or probability of strategy success. "
-        "This report is for quantitative research purposes only. "
-        "The system does not execute trades, place orders, or generate buy/sell signals."
+    # Tiny disclaimer
+    pdf.ln(2)
+    pdf.h_rule()
+    pdf.muted(
+        "AI forms hypotheses; calculations and backtests are deterministic. "
+        + OPPORTUNITY_SCORE_DISCLAIMER
+        + " Full drill-down lives in the Quant Lab dashboard."
     )
 
     out = pdf.output()

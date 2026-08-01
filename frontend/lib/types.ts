@@ -116,6 +116,20 @@ export interface EquityPoint {
   benchmark_equity: number;
 }
 
+export interface MarketBarPoint {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface MarketBarSeries {
+  symbol: string;
+  bars: MarketBarPoint[];
+}
+
 export interface TradeRecord {
   symbol: string;
   entry_date: string;

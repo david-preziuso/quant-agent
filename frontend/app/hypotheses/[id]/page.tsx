@@ -1,13 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AnomalyTable } from "@/components/AnomalyTable";
+import { BacktestDashboard } from "@/components/BacktestDashboard";
 import { HypothesisPipeline } from "@/components/HypothesisPipeline";
 import { OpportunityCard } from "@/components/OpportunityCard";
 import { ReviewActions } from "@/components/ReviewActions";
 import { ScoreSplit } from "@/components/ScoreSplit";
 import { api, ApiError } from "@/lib/api";
+import { primaryBacktestSymbol } from "@/lib/backtestChart";
 import { shortId } from "@/lib/format";
-import type { ResearchPlan } from "@/lib/types";
+import type { MarketBarPoint, ResearchPlan } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -80,8 +82,29 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
   const { hypothesis, opportunity, anomalies, plan, evaluation, report_id } =
     artifact;
 
+  const backtest = artifact.backtest_result;
+  const chartSymbol = backtest
+    ? primaryBacktestSymbol(
+        backtest.trades,
+        plan?.asset_universe ?? hypothesis.asset_universe,
+      )
+    : null;
+  let bars: MarketBarPoint[] = [];
+  if (backtest && chartSymbol && backtest.equity_curve.length >= 2) {
+    try {
+      const series = await api.getMarketBars({
+        symbol: chartSymbol,
+        start: backtest.equity_curve[0].date,
+        end: backtest.equity_curve[backtest.equity_curve.length - 1].date,
+      });
+      bars = series.bars;
+    } catch {
+      /* optional */
+    }
+  }
+
   return (
-    <div className="mx-auto max-w-3xl space-y-8">
+    <div className="mx-auto max-w-5xl space-y-8">
       <div className="space-y-3">
         <div className="text-xs text-ink-500">
           <Link href="/" className="hover:text-ink-300">
@@ -193,6 +216,21 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
             Research plan
           </h2>
           <PlanReadable plan={plan} />
+        </section>
+      ) : null}
+
+      {backtest ? (
+        <section className="space-y-4">
+          <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
+            Backtest
+          </h2>
+          <BacktestDashboard
+            equityCurve={backtest.equity_curve}
+            trades={backtest.trades}
+            metrics={backtest.metrics}
+            bars={bars}
+            symbol={chartSymbol}
+          />
         </section>
       ) : null}
 

@@ -246,15 +246,27 @@ def test_pdf_filename_format():
 
 def test_render_pdf_for_completed_run_contains_key_sections():
     data = _sample_report_data()
+    # Attach a tiny equity curve so the featured-experiment chart path runs.
+    featured = next(e for e in data.experiments if e.reached_backtest and e.metrics)
+    featured.equity_curve = [
+        {"date": "2024-01-02", "equity": 1.0, "benchmark_equity": 1.0},
+        {"date": "2024-02-01", "equity": 1.05, "benchmark_equity": 1.02},
+        {"date": "2024-03-01", "equity": 0.95, "benchmark_equity": 1.04},
+        {"date": "2024-04-01", "equity": 0.98, "benchmark_equity": 1.06},
+    ]
     pdf_bytes = render_research_report_pdf(data)
     assert pdf_bytes.startswith(b"%PDF")
-    assert len(pdf_bytes) > 2000
+    assert len(pdf_bytes) > 1500
     text = _extract_pdf_content_text(pdf_bytes)
     assert "QUANT LAB" in text
     assert "EXECUTIVE SUMMARY" in text
-    assert "COMPLETED EXPERIMENTS" in text
-    assert "METHODOLOGY" in text
-    assert "Post-Shock Mean Reversion" in text or "mean reversion" in text.lower()
+    assert "FEATURED EXPERIMENT" in text
+    assert "WHAT THE AI LEARNED" in text
+    assert "RECOMMENDED NEXT" in text
+    assert "Equity vs benchmark" in text
+    assert "mean reversion" in text.lower()
+    # Prefer a single page for the sample brief.
+    assert text.count("/Type /Page") <= 2 or b"/Count 1" in pdf_bytes
 
 
 def test_pdf_handles_missing_metrics():
@@ -263,7 +275,18 @@ def test_pdf_handles_missing_metrics():
     assert pdf_bytes.startswith(b"%PDF")
     assert len(pdf_bytes) > 1000
     text = _extract_pdf_content_text(pdf_bytes)
-    assert "Metrics unavailable" in text or "COMPLETED EXPERIMENTS" in text
+    assert "Metrics unavailable" in text or "FEATURED EXPERIMENT" in text
+
+
+def test_pdf_prefers_one_page_for_typical_brief():
+    data = _sample_report_data()
+    pdf_bytes = render_research_report_pdf(data)
+    # fpdf2 emits /Count N early in the Pages object.
+    import re
+
+    m = re.search(rb"/Count\s+(\d+)", pdf_bytes)
+    assert m is not None
+    assert int(m.group(1)) == 1
 
 
 def test_pdf_includes_opportunity_score_disclaimer_concept():

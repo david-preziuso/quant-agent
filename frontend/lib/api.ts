@@ -7,6 +7,7 @@ import type {
   HypothesisArtifact,
   HypothesisArtifactListResponse,
   MarketAnomaly,
+  MarketBarSeries,
   OpportunityListResponse,
   ResearchBrief,
   ResearchExportResponse,
@@ -18,8 +19,18 @@ import type {
   SchedulerStatus,
 } from "./types";
 
-const API_BASE =
+/** Browser-reachable API origin (baked in at build for client bundles). */
+const PUBLIC_API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000";
+
+/**
+ * Server components/routes run inside the web container in Docker, where
+ * `localhost` is not the API. Prefer `API_URL` (e.g. http://api:8000) there.
+ */
+const API_BASE =
+  (typeof window === "undefined"
+    ? process.env.API_URL?.replace(/\/$/, "")
+    : undefined) || PUBLIC_API_BASE;
 
 export class ApiError extends Error {
   status: number;
@@ -71,7 +82,7 @@ function filenameFromContentDisposition(header: string | null): string | null {
 }
 
 export const api = {
-  baseUrl: API_BASE,
+  baseUrl: PUBLIC_API_BASE,
 
   listResearchRuns(limit = 50): Promise<ResearchRunDetail[]> {
     return request(`/api/v1/research-runs?limit=${limit}`);
@@ -103,6 +114,19 @@ export const api = {
 
   listAnomalies(runId: string): Promise<MarketAnomaly[]> {
     return request(`/api/v1/anomalies?runId=${runId}`);
+  },
+
+  getMarketBars(params: {
+    symbol: string;
+    start?: string;
+    end?: string;
+    limit?: number;
+  }): Promise<MarketBarSeries> {
+    const q = new URLSearchParams({ symbol: params.symbol });
+    if (params.start) q.set("start", params.start);
+    if (params.end) q.set("end", params.end);
+    if (params.limit != null) q.set("limit", String(params.limit));
+    return request(`/api/v1/market-bars?${q.toString()}`);
   },
 
   listOpportunities(runId: string): Promise<ResearchOpportunity[]> {
@@ -158,7 +182,7 @@ export const api = {
 
   async _downloadExportFile(runId: string, format: "csv" | "pdf"): Promise<void> {
     const res = await fetch(
-      `${API_BASE}/api/v1/research-runs/${runId}/export/${format}`,
+      `${PUBLIC_API_BASE}/api/v1/research-runs/${runId}/export/${format}`,
       { cache: "no-store" },
     );
     if (!res.ok) {

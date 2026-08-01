@@ -1,39 +1,27 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { EquitySparkline } from "@/components/EquitySparkline";
+import { BacktestDashboard } from "@/components/BacktestDashboard";
 import { ScoreSplit } from "@/components/ScoreSplit";
 import { api, ApiError } from "@/lib/api";
+import { primaryBacktestSymbol } from "@/lib/backtestChart";
 import {
   badgeClass,
   evaluationStatusLabel,
   shortId,
   statusTone,
 } from "@/lib/format";
-import type { EquityPoint, PerformanceMetrics, ResearchReport } from "@/lib/types";
+import type {
+  EquityPoint,
+  MarketBarPoint,
+  PerformanceMetrics,
+  ResearchReport,
+  TradeRecord,
+} from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 interface PageProps {
   params: Promise<{ id: string }>;
-}
-
-const METRIC_ROWS: { key: keyof PerformanceMetrics; label: string; format: "pct" | "num" | "int" }[] = [
-  { key: "total_return", label: "Total return", format: "pct" },
-  { key: "cagr", label: "CAGR", format: "pct" },
-  { key: "sharpe", label: "Sharpe", format: "num" },
-  { key: "sortino", label: "Sortino", format: "num" },
-  { key: "max_drawdown", label: "Max drawdown", format: "pct" },
-  { key: "win_rate", label: "Win rate", format: "pct" },
-  { key: "n_trades", label: "Trades", format: "int" },
-  { key: "volatility", label: "Volatility", format: "pct" },
-  { key: "benchmark_return", label: "Benchmark return", format: "pct" },
-  { key: "excess_return", label: "Excess return", format: "pct" },
-];
-
-function formatMetric(value: number, format: "pct" | "num" | "int"): string {
-  if (format === "int") return String(Math.round(value));
-  if (format === "pct") return `${(value * 100).toFixed(2)}%`;
-  return value.toFixed(3);
 }
 
 function BulletList({ items, empty }: { items?: string[] | null; empty?: string }) {
@@ -126,27 +114,49 @@ export default async function ReportPage({ params }: PageProps) {
   }
 
   let equityCurve: EquityPoint[] = [];
+  let trades: TradeRecord[] = [];
+  let bars: MarketBarPoint[] = [];
+  let chartSymbol: string | null = null;
   let opportunityId: string | null = null;
   let hypothesisTitle: string | null = null;
   let hypothesisStatement: string | null = null;
   let hypothesisRationale: string | null = null;
   let hypothesisConfidence: number | null = null;
+  let backtestMetrics: PerformanceMetrics | null = null;
   try {
     const artifact = await api.getHypothesisArtifact(report.hypothesis_id);
     equityCurve = artifact.backtest_result?.equity_curve ?? [];
+    trades = artifact.backtest_result?.trades ?? [];
+    backtestMetrics = artifact.backtest_result?.metrics ?? null;
     opportunityId = artifact.opportunity?.opportunity_id ?? null;
     hypothesisTitle = artifact.hypothesis.title;
     hypothesisStatement = artifact.hypothesis.hypothesis_statement;
     hypothesisRationale = artifact.hypothesis.rationale;
     hypothesisConfidence = artifact.hypothesis.confidence;
+    chartSymbol = primaryBacktestSymbol(
+      trades,
+      artifact.plan?.asset_universe ?? artifact.hypothesis.asset_universe,
+    );
+    if (chartSymbol && equityCurve.length >= 2) {
+      try {
+        const series = await api.getMarketBars({
+          symbol: chartSymbol,
+          start: equityCurve[0].date,
+          end: equityCurve[equityCurve.length - 1].date,
+        });
+        bars = series.bars;
+      } catch {
+        /* bars optional */
+      }
+    }
   } catch {
     /* optional enrichment */
   }
 
-  const metrics = report.metrics;
+  const metrics = report.metrics ?? backtestMetrics;
 
   return (
-    <article className="mx-auto max-w-3xl space-y-10">
+    <article className="mx-auto max-w-5xl space-y-10">
       <header className="space-y-3">
         <div className="text-xs text-ink-500">
           <Link href="/" className="hover:text-ink-300">
@@ -281,38 +291,23 @@ export default async function ReportPage({ params }: PageProps) {
         <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
           Backtest
         </h2>
-        {metrics ? (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[320px] border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b border-ink-700 text-xs uppercase tracking-wider text-ink-400">
-                  <th className="py-2 pr-3 font-medium">Metric</th>
-                  <th className="py-2 font-medium">Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                {METRIC_ROWS.map(({ key, label, format }) => (
-                  <tr key={key} className="border-b border-ink-800 font-mono text-xs">
-                    <td className="py-2 pr-3 text-ink-400">{label}</td>
-                    <td className="py-2 text-ink-100">
-                      {formatMetric(metrics[key], format)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink-300">
-            {report.backtest_summary}
-          </p>
-        )}
         {report.benchmark_comparison ? (
           <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink-400">
             {report.benchmark_comparison}
           </p>
         ) : null}
-        <EquitySparkline curve={equityCurve} />
+        {!metrics && report.backtest_summary ? (
+          <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink-300">
+            {report.backtest_summary}
+          </p>
+        ) : null}
+        <BacktestDashboard
+          equityCurve={equityCurve}
+          trades={trades}
+          metrics={metrics}
+          bars={bars}
+          symbol={chartSymbol}
+        />
       </section>
 
       <section className="space-y-4">
