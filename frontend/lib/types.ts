@@ -47,6 +47,8 @@ export type HypothesisPipelineOutcome =
   | "GENERATED"
   | "ADVANCED_TO_BACKTESTING"
   | "SKIPPED_DUPLICATE"
+  | "FOLLOW_UP_CREATED"
+  | "DUPLICATE_REJECTED"
   | "REJECTED_BEFORE_BACKTESTING"
   | "RESEARCH_PLANNING_FAILED"
   | "INSUFFICIENT_DATA"
@@ -115,6 +117,14 @@ export interface PerformanceMetrics {
   volatility: number;
   benchmark_return: number;
   excess_return: number;
+  event_count?: number | null;
+  unique_assets?: number | null;
+  event_mean_excess_return?: number | null;
+  event_median_excess_return?: number | null;
+  event_excess_ci_low?: number | null;
+  event_excess_ci_high?: number | null;
+  in_sample_metrics?: Record<string, number> | null;
+  out_of_sample_metrics?: Record<string, number> | null;
 }
 
 export interface EquityPoint {
@@ -470,6 +480,12 @@ export interface Hypothesis {
   source_anomalies: string[];
   source_opportunity_id?: string | null;
   research_question?: string | null;
+  research_type?: string | null;
+  research_generation?: number | null;
+  parent_hypothesis_id?: string | null;
+  memory_metadata?: Record<string, unknown> | null;
+  lineage?: Record<string, unknown> | null;
+  experiment_spec?: Record<string, unknown> | null;
 }
 
 export interface PipelineStageEvent {

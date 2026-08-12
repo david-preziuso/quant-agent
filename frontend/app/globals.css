@@ -1,9 +1,27 @@
+/* Design tokens — Quant Lab research workspace
+   Preserve dark navy + teal identity; restrained surfaces. */
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
   color-scheme: dark;
+
+  --ql-bg: #0b0f14;
+  --ql-bg-elevated: #111821;
+  --ql-bg-subtle: #1a2330;
+  --ql-border: #243041;
+  --ql-border-subtle: #1a2330;
+  --ql-text: #e2e8f0;
+  --ql-text-secondary: #94a3b8;
+  --ql-text-muted: #64748b;
+  --ql-accent: #2dd4bf;
+  --ql-accent-dim: #14b8a6;
+  --ql-accent-muted: #0f766e;
+  --ql-radius: 8px;
+  --ql-radius-sm: 6px;
+  --ql-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
 }
 
 html {
@@ -12,12 +30,57 @@ html {
 
 body {
   @apply min-h-screen bg-ink-950 text-ink-100 antialiased;
+  background-color: var(--ql-bg);
   background-image:
-    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(45, 212, 191, 0.08), transparent),
-    linear-gradient(180deg, #0b0f14 0%, #111821 100%);
+    radial-gradient(ellipse 70% 40% at 50% -15%, rgba(45, 212, 191, 0.06), transparent),
+    linear-gradient(180deg, #0b0f14 0%, #0e1319 100%);
   background-attachment: fixed;
 }
 
 ::selection {
   @apply bg-accent/30 text-ink-100;
+}
+
+@layer components {
+  .ql-surface {
+    @apply rounded-lg border border-ink-800 bg-ink-900/60;
+  }
+
+  .ql-surface-subtle {
+    @apply rounded-lg border border-ink-800/80 bg-ink-900/30;
+  }
+
+  .ql-section-label {
+    @apply text-[11px] font-medium uppercase tracking-[0.14em] text-ink-500;
+  }
+
+  .ql-divider {
+    @apply border-t border-ink-800;
+  }
+
+  .ql-focus {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-2 focus-visible:ring-offset-ink-950;
+  }
+
+  .ql-link {
+    @apply text-accent transition-colors hover:text-accent-dim;
+  }
+
+  .ql-mono-meta {
+    @apply font-mono text-[11px] text-ink-500;
+  }
+}
+
+@keyframes ql-pulse-soft {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.ql-pulse {
+  animation: ql-pulse-soft 1.8s ease-in-out infinite;
 }

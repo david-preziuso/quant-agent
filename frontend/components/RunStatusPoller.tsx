@@ -20,8 +20,8 @@ export function RunStatusPoller({ state }: { state: ResearchRunState }) {
   if (TERMINAL.includes(state)) return null;
 
   return (
-    <p className="font-mono text-xs text-accent">
-      Run in progress — refreshing every few seconds…
+    <p className="sr-only" aria-live="polite">
+      Research run in progress. Page refreshes automatically.
     </p>
   );
 }
