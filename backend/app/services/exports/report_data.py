@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -99,6 +100,9 @@ class ExperimentSection(BaseModel):
     thread_id: UUID | None = None
     thread_status: str | None = None
     equity_curve: list[dict[str, Any]] = Field(default_factory=list)
+    # When true, equity/metrics came from a prior near-duplicate in research memory
+    equity_from_memory: bool = False
+    memory_source_title: str | None = None
 
 
 class ResearchReportData(BaseModel):
@@ -203,6 +207,58 @@ async def build_research_report_data(
     experiments: list[ExperimentSection] = []
     memory_skips: list[dict[str, Any]] = []
 
+    # Resolve prior near-duplicate backtests so skipped runs can still show an equity chart.
+    _uuid_re = re.compile(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+        re.I,
+    )
+
+    def _dup_id_for(row: HypothesisRecord) -> str | None:
+        mem = row.memory_metadata or (row.payload or {}).get("memory_metadata") or {}
+        if not isinstance(mem, dict):
+            mem = {}
+        similar = mem.get("similar_hypothesis_ids") or mem.get("duplicate_hypothesis_ids") or []
+        if similar:
+            return str(similar[0])
+        if mem.get("duplicate_hypothesis_id"):
+            return str(mem["duplicate_hypothesis_id"])
+        if row.pipeline_reason:
+            m = _uuid_re.search(row.pipeline_reason)
+            if m:
+                return m.group(0)
+        return None
+
+    prior_ids: list[UUID] = []
+    for h in hyp_rows:
+        if (h.pipeline_outcome or "") != "SKIPPED_DUPLICATE":
+            continue
+        if h.backtest_result is not None:
+            continue
+        raw = _dup_id_for(h)
+        if not raw:
+            continue
+        try:
+            prior_ids.append(UUID(str(raw)))
+        except ValueError:
+            continue
+
+    prior_by_id: dict[str, HypothesisRecord] = {}
+    if prior_ids:
+        prior_rows = (
+            await session.execute(
+                select(HypothesisRecord)
+                .where(HypothesisRecord.id.in_(prior_ids))
+                .options(
+                    selectinload(HypothesisRecord.backtest_result),
+                    selectinload(HypothesisRecord.evaluation),
+                    selectinload(HypothesisRecord.plan),
+                )
+            )
+        ).scalars().all()
+        prior_by_id = {str(p.id): p for p in prior_rows}
+        for p in prior_rows:
+            title_by_id.setdefault(str(p.id), p.title)
+
     for h in hyp_rows:
         payload = h.payload or {}
         universe = list(payload.get("asset_universe") or [])
@@ -220,6 +276,8 @@ async def build_research_report_data(
         ev_payload = (h.evaluation.payload if h.evaluation else None) or {}
         metrics = None
         equity: list[dict[str, Any]] = []
+        equity_from_memory = False
+        memory_source_title: str | None = None
         if h.backtest_result:
             try:
                 metrics = PerformanceMetrics.model_validate(h.backtest_result.metrics or {})
@@ -230,13 +288,13 @@ async def build_research_report_data(
         skipped = (h.pipeline_outcome or "") == "SKIPPED_DUPLICATE"
         dup_note = None
         similar = mem.get("similar_hypothesis_ids") or mem.get("duplicate_hypothesis_ids") or []
-        dup_id = str(similar[0]) if similar else mem.get("duplicate_hypothesis_id")
+        dup_id = _dup_id_for(h)
         if skipped:
             dup_note = (
                 "Skipped because substantially similar research already exists "
                 "in Research Memory."
             )
-            prev_title = title_by_id.get(str(similar[0])) if similar else None
+            prev_title = title_by_id.get(str(dup_id)) if dup_id else None
             memory_skips.append(
                 {
                     "hypothesis_title": h.title,
@@ -247,6 +305,24 @@ async def build_research_report_data(
                     "previous_research_date": mem.get("previous_research_date"),
                 }
             )
+            # Reuse prior empirical path so the brief can still chart results.
+            if not equity and dup_id and dup_id in prior_by_id:
+                prior = prior_by_id[dup_id]
+                if prior.backtest_result and prior.backtest_result.equity_curve:
+                    equity = list(prior.backtest_result.equity_curve or [])
+                    equity_from_memory = True
+                    memory_source_title = prior.title
+                    if metrics is None and prior.backtest_result.metrics:
+                        try:
+                            metrics = PerformanceMetrics.model_validate(
+                                prior.backtest_result.metrics or {}
+                            )
+                        except Exception:  # noqa: BLE001
+                            metrics = None
+                    if not plan_payload and prior.plan and prior.plan.payload:
+                        plan_payload = prior.plan.payload
+                    if h.evaluation is None and prior.evaluation:
+                        ev_payload = prior.evaluation.payload or {}
 
         follow = rec_by_hyp.get(str(h.id))
         root_id = str(h.root_hypothesis_id or h.id)
@@ -323,10 +399,27 @@ async def build_research_report_data(
                 reached_backtest=h.backtest_result is not None,
                 metrics=metrics,
                 validation_score=(
-                    h.evaluation.validation_score if h.evaluation else None
+                    h.evaluation.validation_score
+                    if h.evaluation
+                    else (
+                        prior_by_id[dup_id].evaluation.validation_score
+                        if equity_from_memory
+                        and dup_id
+                        and dup_id in prior_by_id
+                        and prior_by_id[dup_id].evaluation
+                        else None
+                    )
                 ),
                 classification=(
                     (h.evaluation.status if h.evaluation else None)
+                    or (
+                        prior_by_id[dup_id].evaluation.status
+                        if equity_from_memory
+                        and dup_id
+                        and dup_id in prior_by_id
+                        and prior_by_id[dup_id].evaluation
+                        else None
+                    )
                     or h.pipeline_outcome
                 ),
                 strengths=list(ev_payload.get("strengths") or report_payload.get("strengths") or []),
@@ -368,6 +461,8 @@ async def build_research_report_data(
                 thread_id=thread.id if thread else None,
                 thread_status=thread.status if thread else None,
                 equity_curve=equity,
+                equity_from_memory=equity_from_memory,
+                memory_source_title=memory_source_title,
             )
         )
 

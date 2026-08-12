@@ -26,6 +26,7 @@ dependencies = [
     "apscheduler>=3.10.4",
     "pandas_market_calendars>=4.4.0",
     "fpdf2>=2.8.0",
+    "pillow>=10.0.0",
 ]
 
 [project.optional-dependencies]

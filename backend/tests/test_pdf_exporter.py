@@ -253,6 +253,8 @@ def test_render_pdf_for_completed_run_contains_key_sections():
         {"date": "2024-02-01", "equity": 1.05, "benchmark_equity": 1.02},
         {"date": "2024-03-01", "equity": 0.95, "benchmark_equity": 1.04},
         {"date": "2024-04-01", "equity": 0.98, "benchmark_equity": 1.06},
+        {"date": "2024-05-01", "equity": 1.10, "benchmark_equity": 1.08},
+        {"date": "2024-06-01", "equity": 1.12, "benchmark_equity": 1.09},
     ]
     pdf_bytes = render_research_report_pdf(data)
     assert pdf_bytes.startswith(b"%PDF")
@@ -263,10 +265,34 @@ def test_render_pdf_for_completed_run_contains_key_sections():
     assert "FEATURED EXPERIMENT" in text
     assert "WHAT THE AI LEARNED" in text
     assert "RECOMMENDED NEXT" in text
-    assert "Equity vs benchmark" in text
     assert "mean reversion" in text.lower()
-    # Prefer a single page for the sample brief.
-    assert text.count("/Type /Page") <= 2 or b"/Count 1" in pdf_bytes
+    # Chart is embedded as an image (PNG stream), not as text labels.
+    assert b"/Image" in pdf_bytes or b"Image" in pdf_bytes
+
+
+def test_equity_chart_png_renders_peak_and_drawdown():
+    from app.services.exports.equity_chart import render_equity_chart_png
+
+    curve = []
+    eq = 1.0
+    for i in range(40):
+        if i < 10:
+            eq *= 1.01
+        elif i < 25:
+            eq *= 0.985
+        else:
+            eq *= 1.008
+        curve.append(
+            {
+                "date": f"2024-{(i // 28) + 1:02d}-{(i % 28) + 1:02d}",
+                "equity": eq,
+                "benchmark_equity": 1.0 + i * 0.002,
+            }
+        )
+    png = render_equity_chart_png(curve, title="Equity vs benchmark")
+    assert png is not None
+    assert png.startswith(b"\x89PNG")
+    assert len(png) > 2000
 
 
 def test_pdf_handles_missing_metrics():

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.models import ResearchExport, ResearchRun
 from app.logging_config import get_logger
+from app.services.exports.equity_chart import render_equity_chart_png
 from app.services.exports.report_data import ExperimentSection, ResearchReportData, build_research_report_data
 
 logger = get_logger(__name__)
@@ -80,17 +81,26 @@ def _clip(text: str | None, limit: int) -> str:
 
 
 def _pick_featured(experiments: list[ExperimentSection]) -> ExperimentSection | None:
-    completed = [e for e in experiments if e.reached_backtest]
-    if not completed:
-        return None
+    """Prefer a fresh backtest; otherwise a memory-reused curve from a skip."""
+    with_curve = [e for e in experiments if len(e.equity_curve) >= 2]
+    fresh = [e for e in with_curve if e.reached_backtest]
+    pool = fresh or with_curve
+    if not pool:
+        # last resort: any completed backtest even without curve
+        completed = [e for e in experiments if e.reached_backtest]
+        if not completed:
+            return None
+        pool = completed
 
     def key(e: ExperimentSection) -> tuple:
         cls = (e.classification or e.pipeline_outcome or "").upper()
         score = e.validation_score if e.validation_score is not None else -1
         excess = abs(e.metrics.excess_return) if e.metrics else 0.0
-        return (_CLASS_RANK.get(cls, 9), -score, -excess)
+        # Prefer fresh over memory-reused
+        mem_penalty = 1 if e.equity_from_memory else 0
+        return (mem_penalty, _CLASS_RANK.get(cls, 9), -score, -excess)
 
-    return sorted(completed, key=key)[0]
+    return sorted(pool, key=key)[0]
 
 
 class ResearchBriefPDF(FPDF):
@@ -165,117 +175,32 @@ class ResearchBriefPDF(FPDF):
         self.set_y(y0 + 8.5)
 
 
-def _draw_equity_chart(
+def _embed_equity_chart(
     pdf: FPDF,
     equity_curve: list[dict[str, Any]],
     *,
-    x: float,
-    y: float,
-    w: float,
-    h: float,
-) -> None:
-    """Simple strategy vs benchmark equity chart using fpdf primitives."""
-    points = [
-        p
-        for p in equity_curve
-        if isinstance(p, dict)
-        and isinstance(p.get("equity"), (int, float))
-        and isinstance(p.get("benchmark_equity"), (int, float))
-    ]
-    if len(points) < 2:
-        pdf.set_xy(x, y + h / 2 - 2)
-        pdf.set_font("Helvetica", "I", 8)
-        pdf.set_text_color(130, 130, 130)
-        pdf.cell(w, 4, "Equity curve unavailable", align="C")
-        return
+    title: str | None = None,
+) -> bool:
+    """Render and embed a backtesting.py-style equity/drawdown chart. Returns True if drawn."""
+    png = render_equity_chart_png(equity_curve, title=title)
+    if not png:
+        return False
+    # Keep ~1 page: chart ~48mm tall
+    chart_h = 48
+    if pdf.get_y() + chart_h + 18 > 285:
+        return False
+    import tempfile
+    from pathlib import Path
 
-    # Downsample for drawing performance / clarity
-    max_pts = 160
-    if len(points) > max_pts:
-        step = len(points) / max_pts
-        points = [points[int(i * step)] for i in range(max_pts)]
-
-    eq = [float(p["equity"]) for p in points]
-    bench = [float(p["benchmark_equity"]) for p in points]
-    vals = eq + bench
-    lo, hi = min(vals), max(vals)
-    pad = (hi - lo) * 0.08 if hi > lo else 0.02
-    lo -= pad
-    hi += pad
-    span = hi - lo or 1.0
-
-    # Frame
-    pdf.set_draw_color(220, 220, 220)
-    pdf.set_fill_color(252, 252, 252)
-    pdf.rect(x, y, w, h, style="DF")
-
-    def px(i: int) -> float:
-        return x + (i / (len(points) - 1)) * w
-
-    def py(v: float) -> float:
-        return y + h - ((v - lo) / span) * h
-
-    # Max drawdown shading (strategy only)
-    peak = eq[0]
-    peak_i = 0
-    trough_i = 0
-    worst = 0.0
-    episode_peak = 0
-    for i, v in enumerate(eq):
-        if v >= peak:
-            peak = v
-            peak_i = i
-        dd = v / peak - 1.0 if peak else 0.0
-        if dd < worst:
-            worst = dd
-            trough_i = i
-            episode_peak = peak_i
-
-    if trough_i > episode_peak and worst < -0.001:
-        pdf.set_fill_color(255, 235, 235)
-        pdf.rect(
-            px(episode_peak),
-            y,
-            max(0.4, px(trough_i) - px(episode_peak)),
-            h,
-            style="F",
-        )
-
-    # Benchmark (gray)
-    pdf.set_draw_color(150, 150, 150)
-    pdf.set_line_width(0.25)
-    for i in range(1, len(points)):
-        pdf.line(px(i - 1), py(bench[i - 1]), px(i), py(bench[i]))
-
-    # Strategy (teal-ish dark)
-    pdf.set_draw_color(15, 118, 110)
-    pdf.set_line_width(0.45)
-    for i in range(1, len(points)):
-        pdf.line(px(i - 1), py(eq[i - 1]), px(i), py(eq[i]))
-
-    if trough_i > 0:
-        pdf.set_fill_color(220, 38, 38)
-        pdf.circle(px(trough_i), py(eq[trough_i]), 0.7, style="F")
-
-    # Legend
-    pdf.set_font("Helvetica", "", 6.5)
-    pdf.set_text_color(80, 80, 80)
-    pdf.set_xy(x + 1.5, y + 1)
-    pdf.cell(28, 3, "Strategy")
-    pdf.set_draw_color(15, 118, 110)
-    pdf.set_line_width(0.45)
-    pdf.line(x + 18, y + 2.4, x + 26, y + 2.4)
-    pdf.set_xy(x + 30, y + 1)
-    pdf.cell(30, 3, "Benchmark")
-    pdf.set_draw_color(150, 150, 150)
-    pdf.set_line_width(0.25)
-    pdf.line(x + 50, y + 2.4, x + 58, y + 2.4)
-    if worst < -0.001:
-        pdf.set_xy(x + 62, y + 1)
-        pdf.set_text_color(180, 60, 60)
-        pdf.cell(40, 3, _safe(f"Max DD {_pct(worst)}"))
-
-    pdf.set_line_width(0.2)
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+        tmp.write(png)
+        path = Path(tmp.name)
+    try:
+        pdf.image(str(path), x=pdf.l_margin, y=pdf.get_y(), w=pdf.epw, h=chart_h)
+        pdf.set_y(pdf.get_y() + chart_h + 1.5)
+    finally:
+        path.unlink(missing_ok=True)
+    return True
 
 
 def render_research_report_pdf(data: ResearchReportData) -> bytes:
@@ -364,12 +289,23 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
     featured = _pick_featured(data.experiments)
     pdf.section("Featured Experiment")
     if featured is None:
-        pdf.muted("No hypotheses reached backtesting in this run.")
+        if data.counts.duplicates_skipped:
+            pdf.muted(
+                "No equity chart — this run skipped all hypotheses as near-duplicates "
+                "and no prior backtest curve was available to reuse."
+            )
+        else:
+            pdf.muted("No hypotheses reached backtesting in this run.")
     else:
+        display_title = (
+            featured.memory_source_title
+            if featured.equity_from_memory and featured.memory_source_title
+            else featured.title
+        )
         cls = featured.classification or featured.pipeline_outcome or "-"
         pdf.set_font("Helvetica", "B", 9)
         pdf.set_text_color(25, 25, 25)
-        pdf.cell(0, 4.5, _safe(_clip(featured.title, 90)), new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 4.5, _safe(_clip(display_title, 90)), new_x="LMARGIN", new_y="NEXT")
         pdf.muted(
             f"{cls}"
             + (
@@ -384,8 +320,14 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
             )
             + (f"  ·  bench {featured.benchmark}" if featured.benchmark else "")
         )
-        if featured.hypothesis_statement:
-            pdf.body(_clip(featured.hypothesis_statement, 220), size=8, leading=3.8)
+        if featured.equity_from_memory:
+            src = featured.memory_source_title or "prior experiment"
+            pdf.muted(
+                f"Chart reused from research memory ({_clip(src, 70)}) — "
+                "this run did not re-backtest a near-duplicate hypothesis."
+            )
+        elif featured.hypothesis_statement:
+            pdf.body(_clip(featured.hypothesis_statement, 180), size=8, leading=3.8)
 
         m = featured.metrics
         if m:
@@ -402,24 +344,18 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
         else:
             pdf.muted("Metrics unavailable.")
 
-        # Equity chart
-        chart_h = 32
-        if pdf.get_y() + chart_h + 28 < 285:
-            pdf.set_font("Helvetica", "", 7)
-            pdf.set_text_color(110, 110, 110)
-            pdf.cell(0, 3.5, "Equity vs benchmark", new_x="LMARGIN", new_y="NEXT")
-            _draw_equity_chart(
-                pdf,
-                featured.equity_curve,
-                x=pdf.l_margin,
-                y=pdf.get_y(),
-                w=pdf.epw,
-                h=chart_h,
-            )
-            pdf.set_y(pdf.get_y() + chart_h + 1.5)
+        drawn = _embed_equity_chart(
+            pdf,
+            featured.equity_curve,
+            title="Equity vs benchmark",
+        )
+        if not drawn and featured.equity_curve:
+            pdf.muted("Equity curve available but could not be rendered in this brief.")
+        elif not featured.equity_curve:
+            pdf.muted("Equity curve unavailable for this experiment.")
 
         if featured.final_assessment:
-            pdf.body(_clip(featured.final_assessment, 220), size=8, leading=3.8)
+            pdf.body(_clip(featured.final_assessment, 160), size=8, leading=3.8)
         elif featured.weaknesses:
             pdf.muted("Weaknesses: " + "; ".join(featured.weaknesses[:2]))
 
