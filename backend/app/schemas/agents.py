@@ -61,6 +61,8 @@ class HypothesisRequest(BaseModel):
     anomalies: list[MarketAnomaly]
     opportunities: list[ResearchOpportunity] = Field(default_factory=list)
     max_hypotheses: int = Field(default=5, ge=1, le=20)
+    # Deterministic Research Memory saturation by hypothesis family
+    family_saturation: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class HypothesisBatch(BaseModel):
@@ -114,6 +116,7 @@ class MemoryDecision(BaseModel):
 class PlanningRequest(BaseModel):
     hypothesis: Hypothesis
     default_lookback_years: int = Field(default=3, ge=1, le=10)
+    experiment_spec: dict[str, Any] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +163,8 @@ class CreateResearchRunRequest(BaseModel):
         default=None,
         description=(
             "When true, drain eligible queued follow-ups at the start of this run. "
-            "Defaults to true for SCHEDULED runs and false for MANUAL runs."
+            "Defaults to true when AUTONOMOUS_FOLLOWUPS_ENABLED is set (including MANUAL runs); "
+            "otherwise true only for SCHEDULED runs."
         ),
     )
 

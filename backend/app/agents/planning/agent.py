@@ -19,6 +19,7 @@ from app.schemas.domain import (
     FeatureName,
     Hypothesis,
     ResearchPlan,
+    ValidationStage,
     WalkForwardConfig,
 )
 from app.services.llm import llm_available, structured_invoke
@@ -56,6 +57,7 @@ def hypothesis_to_plan(
     *,
     default_lookback_years: int = 3,
     as_of: date | None = None,
+    experiment_spec: dict | None = None,
 ) -> ResearchPlan:
     """Deterministic Hypothesis → ResearchPlan mapping (no LLM)."""
     end = as_of or date.today()
@@ -67,9 +69,30 @@ def hypothesis_to_plan(
             seen.add(cond.feature)
             required.append(cond.feature)
 
-    return ResearchPlan(
+    spec = experiment_spec or {}
+    universe = list(spec.get("asset_universe") or hypothesis.asset_universe)
+    mode_raw = spec.get("experiment_mode")
+    try:
+        mode = ExperimentMode(mode_raw) if mode_raw else (
+            ExperimentMode.EVENT_STUDY
+            if len(universe) >= 5
+            else ExperimentMode.PORTFOLIO
+        )
+    except ValueError:
+        mode = (
+            ExperimentMode.EVENT_STUDY
+            if len(universe) >= 5
+            else ExperimentMode.PORTFOLIO
+        )
+    stage_raw = spec.get("validation_stage")
+    try:
+        stage = ValidationStage(stage_raw) if stage_raw else ValidationStage.DISCOVERY
+    except ValueError:
+        stage = ValidationStage.DISCOVERY
+
+    plan = ResearchPlan(
         hypothesis_id=hypothesis.hypothesis_id,
-        asset_universe=list(hypothesis.asset_universe),
+        asset_universe=universe,
         required_features=required,
         entry_rules=EntryRules(
             conditions=list(hypothesis.signal_conditions),
@@ -77,25 +100,32 @@ def hypothesis_to_plan(
             side="LONG",
         ),
         exit_rules=ExitRules(
-            holding_period_days=hypothesis.holding_period,
+            holding_period_days=int(spec.get("holding_period") or hypothesis.holding_period),
             stop_loss_pct=None,
             take_profit_pct=None,
             conditions=[],
             logic="OR",
         ),
-        holding_period=hypothesis.holding_period,
+        holding_period=int(spec.get("holding_period") or hypothesis.holding_period),
         backtest_start=start,
         backtest_end=end,
-        benchmark=hypothesis.benchmark or "SPY",
+        benchmark=str(spec.get("benchmark") or hypothesis.benchmark or "SPY"),
         transaction_cost_bps=5.0,
         walk_forward=WalkForwardConfig(enabled=False),
-        experiment_mode=(
-            ExperimentMode.EVENT_STUDY
-            if len(hypothesis.asset_universe) >= 5
-            else ExperimentMode.PORTFOLIO
-        ),
+        experiment_mode=mode,
+        validation_stage=stage,
         evaluation_metrics=list(DEFAULT_EVALUATION_METRICS),
     )
+    hz = spec.get("horizons")
+    if isinstance(hz, list) and hz:
+        plan = plan.model_copy(
+            update={"horizons": [int(x) for x in hz if int(x) >= 1]}
+        )
+    if stage in {ValidationStage.OUT_OF_SAMPLE, ValidationStage.ROBUSTNESS}:
+        from app.services.oos_validation import apply_oos_split_to_plan
+
+        plan = apply_oos_split_to_plan(plan, stage=stage)
+    return plan
 
 
 def _normalize_plan(plan: ResearchPlan, hypothesis: Hypothesis, request: PlanningRequest) -> ResearchPlan:
@@ -153,6 +183,26 @@ class ResearchPlanningAgent:
             plan = hypothesis_to_plan(
                 hypothesis,
                 default_lookback_years=request.default_lookback_years,
+                experiment_spec=request.experiment_spec or None,
+            )
+        elif request.experiment_spec:
+            # Overlay structured follow-up design onto LLM/fallback plan
+            overlay = hypothesis_to_plan(
+                hypothesis,
+                default_lookback_years=request.default_lookback_years,
+                experiment_spec=request.experiment_spec,
+            )
+            plan = plan.model_copy(
+                update={
+                    "asset_universe": overlay.asset_universe,
+                    "experiment_mode": overlay.experiment_mode,
+                    "validation_stage": overlay.validation_stage,
+                    "in_sample_end": overlay.in_sample_end,
+                    "out_of_sample_start": overlay.out_of_sample_start,
+                    "holding_period": overlay.holding_period,
+                    "exit_rules": overlay.exit_rules,
+                    "benchmark": overlay.benchmark,
+                }
             )
 
         logger.info(

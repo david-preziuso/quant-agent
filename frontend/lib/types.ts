@@ -67,6 +67,11 @@ export interface ResearchRunCounts {
   anomalies_detected: number;
   opportunities_identified: number;
   hypotheses_generated: number;
+  novel_hypotheses?: number;
+  memory_matches?: number;
+  followups_generated?: number;
+  follow_ups_created?: number;
+  followups_executed?: number;
   hypotheses_advanced_to_backtesting: number;
   strategies_backtested: number;
   passed_validation: number;
@@ -74,8 +79,10 @@ export interface ResearchRunCounts {
   needs_more_research: number;
   rejected: number;
   duplicates_skipped: number;
+  duplicate_rejected?: number;
   insufficient_evidence: number;
   invalid_hypotheses: number;
+  dispositions?: Record<string, number>;
 }
 
 export interface ResearchRunDetail {

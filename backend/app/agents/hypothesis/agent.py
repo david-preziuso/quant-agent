@@ -33,11 +33,19 @@ _VOLUME_LOW_TYPES = {AnomalyType.UNUSUALLY_LOW_VOLUME}
 _MOMENTUM_TYPES = {AnomalyType.MOMENTUM, AnomalyType.LARGE_PRICE_MOVE}
 
 
-def _load_prompt(anomalies_json: str, max_hypotheses: int) -> tuple[str, str]:
+def _load_prompt(
+    anomalies_json: str,
+    max_hypotheses: int,
+    family_saturation_block: str = "",
+) -> tuple[str, str]:
     raw = PROMPT_PATH.read_text()
     body = (
         raw.replace("{{anomalies_json}}", anomalies_json)
         .replace("{{max_hypotheses}}", str(max_hypotheses))
+        .replace(
+            "{{family_saturation}}",
+            family_saturation_block or "(no prior family history)",
+        )
     )
     system = (
         "You generate structured, testable quantitative research hypotheses. "
@@ -262,7 +270,14 @@ class HypothesisGenerationAgent:
                     [x.model_dump(mode="json") for x in llm_payload],
                     indent=2,
                 )
-                system, user = _load_prompt(payload_json, request.max_hypotheses)
+                from app.services.family_saturation import saturation_prompt_block
+
+                sat_block = saturation_prompt_block(request.family_saturation or {})
+                system, user = _load_prompt(
+                    payload_json,
+                    request.max_hypotheses,
+                    family_saturation_block=sat_block,
+                )
                 batch = structured_invoke(HypothesisBatch, system, user)
                 hypotheses = batch.hypotheses[: request.max_hypotheses]
                 for i, h in enumerate(hypotheses):

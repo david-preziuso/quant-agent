@@ -28,6 +28,21 @@ export const FUNNEL_PROGRESS_STAGES: {
     href: (id) => `/runs/${id}?tab=hypotheses`,
   },
   {
+    key: "memory_matches",
+    label: "Memory Matches",
+    href: (id) => `/runs/${id}?tab=hypotheses`,
+  },
+  {
+    key: "followups_generated",
+    label: "Follow-ups Generated",
+    href: (id) => `/runs/${id}?tab=overview`,
+  },
+  {
+    key: "followups_executed",
+    label: "Follow-ups Executed",
+    href: (id) => `/runs/${id}?tab=hypotheses&outcome=ADVANCED_TO_BACKTESTING`,
+  },
+  {
     key: "strategies_backtested",
     label: "Backtested",
     href: (id) => `/runs/${id}?tab=hypotheses&outcome=ADVANCED_TO_BACKTESTING`,

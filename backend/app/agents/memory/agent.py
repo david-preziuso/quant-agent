@@ -214,19 +214,28 @@ class ResearchMemoryAgent:
         best_sim = -1.0
         best_hyp_id: UUID | None = None
         best_run_id: UUID | None = None
+        best_gen = -1
         similar_hyp_ids: list[UUID] = []
         similar_run_ids: list[UUID] = []
 
         threshold = query.similarity_threshold
+        scored: list[tuple[float, int, UUID, UUID]] = []
         for emb_row, hyp_row in rows:
             sim = cosine_similarity(vector, list(emb_row.embedding or []))
+            gen = int(getattr(hyp_row, "research_generation", 0) or 0)
             if sim >= threshold:
                 similar_hyp_ids.append(emb_row.hypothesis_id)
                 similar_run_ids.append(hyp_row.research_run_id)
-            if sim > best_sim:
-                best_sim = sim
-                best_hyp_id = emb_row.hypothesis_id
-                best_run_id = hyp_row.research_run_id
+            scored.append((sim, gen, emb_row.hypothesis_id, hyp_row.research_run_id))
+
+        if scored:
+            max_sim = max(s[0] for s in scored)
+            # Among near-best matches, prefer deeper research generations so
+            # completed follow-ups supersede the original weak experiment.
+            near = [s for s in scored if s[0] >= max_sim - 0.05]
+            best_sim, best_gen, best_hyp_id, best_run_id = max(
+                near, key=lambda s: (s[1], s[0])
+            )
 
         if best_sim >= SKIP_THRESHOLD and best_hyp_id is not None:
             prior = await _lookup_prior_evidence(session, best_hyp_id)

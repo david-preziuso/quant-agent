@@ -187,6 +187,7 @@ def recommendation_from_row(row: ResearchRecommendation) -> RecommendedResearch:
         research_thread_id=getattr(row, "research_thread_id", None),
         child_hypothesis_id=getattr(row, "child_hypothesis_id", None),
         deferred_reason=getattr(row, "deferred_reason", None),
+        experiment_spec=dict(payload.get("experiment_spec") or {}),
     )
 
 
