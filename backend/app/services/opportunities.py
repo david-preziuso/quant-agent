@@ -15,6 +15,9 @@ from app.schemas.domain import (
 # Multi-signal bonus: +8 points per extra anomaly beyond the first, capped.
 _MULTI_SIGNAL_BONUS = 8
 _MULTI_SIGNAL_CAP = 24
+_NOVELTY_DEFAULT = 15  # reserved budget for research novelty (when known)
+_NOVELTY_PENALTY_PER_HIT = 5
+_NOVELTY_PENALTY_CAP = 15
 
 _METRIC_LABELS: dict[str, tuple[str, str]] = {
     "return_1d": ("1-day return", "%"),
@@ -36,6 +39,15 @@ _PERCENT_KEYS = {
     "return_20d",
     "volatility_20d",
     "abs_return_1d",
+}
+
+_ANOMALY_COMPONENT_LABELS = {
+    AnomalyType.VOLATILITY_SPIKE: "volatility anomaly",
+    AnomalyType.LARGE_PRICE_MOVE: "return extremity",
+    AnomalyType.MOMENTUM: "momentum anomaly",
+    AnomalyType.UNUSUALLY_HIGH_VOLUME: "volume anomaly",
+    AnomalyType.UNUSUALLY_LOW_VOLUME: "volume anomaly",
+    AnomalyType.ABNORMAL_VOLUME: "volume anomaly",
 }
 
 
@@ -70,13 +82,51 @@ def _merged_metrics(anomalies: list[MarketAnomaly]) -> dict[str, float]:
     return merged
 
 
-def _opportunity_score(anomalies: list[MarketAnomaly]) -> int:
+def _score_components(
+    anomalies: list[MarketAnomaly],
+    *,
+    prior_research_hits: int = 0,
+) -> tuple[int, dict[str, float]]:
+    """
+    Research Opportunity Score = research priority, not expected return.
+
+    Base score preserves legacy severity + multi-signal logic. Research novelty
+    reduces priority when the symbol/family has already been researched repeatedly.
+    """
     if not anomalies:
-        return 0
+        return 0, {}
+
+    components: dict[str, float] = {}
     max_sev = max(a.severity for a in anomalies)
-    base = round(max_sev * 100)
-    bonus = min(_MULTI_SIGNAL_CAP, _MULTI_SIGNAL_BONUS * max(0, len(anomalies) - 1))
-    return max(0, min(100, base + bonus))
+    severity_pts = round(max_sev * 100)
+    top = max(anomalies, key=lambda a: a.severity)
+    primary_label = _ANOMALY_COMPONENT_LABELS.get(top.anomaly_type, "signal severity")
+    components[primary_label] = float(severity_pts)
+
+    multi = min(_MULTI_SIGNAL_CAP, _MULTI_SIGNAL_BONUS * max(0, len(anomalies) - 1))
+    if multi:
+        components["cross-sectional rarity"] = float(multi)
+
+    base = severity_pts + multi
+    penalty = min(_NOVELTY_PENALTY_CAP, _NOVELTY_PENALTY_PER_HIT * max(0, prior_research_hits))
+    novelty = float(_NOVELTY_DEFAULT - penalty)  # full when unexplored; lower when repeated
+    # Fold novelty as an adjustment so unexplored stays near legacy score,
+    # while repeated research is deprioritized.
+    if prior_research_hits > 0:
+        components["research novelty"] = float(-penalty)
+        score = max(0, min(100, base - penalty))
+    else:
+        components["research novelty"] = float(_NOVELTY_DEFAULT)
+        # Unexplored: keep legacy base (do not inflate); novelty shown as explanatory.
+        score = max(0, min(100, base))
+        # Re-scale display so components illustrate priority drivers without changing total
+        _ = novelty
+    return score, components
+
+
+def _opportunity_score(anomalies: list[MarketAnomaly], *, prior_research_hits: int = 0) -> int:
+    score, _ = _score_components(anomalies, prior_research_hits=prior_research_hits)
+    return score
 
 
 def _priority(score: int, n_signals: int) -> OpportunityPriority:
@@ -87,7 +137,7 @@ def _priority(score: int, n_signals: int) -> OpportunityPriority:
     return OpportunityPriority.LOW
 
 
-def _summary(symbol: str, types: list[AnomalyType], score: int) -> str:
+def _summary(symbol: str, types: list[AnomalyType], score: int, components: dict[str, float]) -> str:
     type_labels = [t.value.replace("_", " ").title() for t in types]
     if len(type_labels) == 1:
         signals = type_labels[0]
@@ -95,21 +145,30 @@ def _summary(symbol: str, types: list[AnomalyType], score: int) -> str:
         signals = f"{type_labels[0]} and {type_labels[1]}"
     else:
         signals = ", ".join(type_labels[:-1]) + f", and {type_labels[-1]}"
+    parts = [f"{k} {int(round(v))}" for k, v in components.items() if v]
+    comps = "; ".join(parts) if parts else "severity"
     return (
         f"{symbol} shows combined signals ({signals}) with Research Opportunity Score "
-        f"{score}/100 (unusualness / information richness — not expected return)."
+        f"{score}/100 (research priority — not expected return). Components: {comps}."
     )
 
 
-def aggregate_opportunities(anomalies: list[MarketAnomaly]) -> list[ResearchOpportunity]:
+def aggregate_opportunities(
+    anomalies: list[MarketAnomaly],
+    *,
+    prior_research_hits_by_symbol: dict[str, int] | None = None,
+) -> list[ResearchOpportunity]:
     """Group anomalies by (symbol, as_of) into ranked ResearchOpportunity objects."""
+    hits = prior_research_hits_by_symbol or {}
     groups: dict[tuple[str, date | None], list[MarketAnomaly]] = defaultdict(list)
     for a in anomalies:
         groups[(a.symbol.upper(), a.as_of)].append(a)
 
     opportunities: list[ResearchOpportunity] = []
     for (symbol, as_of), group in groups.items():
-        score = _opportunity_score(group)
+        score, components = _score_components(
+            group, prior_research_hits=int(hits.get(symbol, 0))
+        )
         types = list(dict.fromkeys(a.anomaly_type for a in group))
         opportunities.append(
             ResearchOpportunity(
@@ -120,8 +179,9 @@ def aggregate_opportunities(anomalies: list[MarketAnomaly]) -> list[ResearchOppo
                 anomaly_ids=[a.anomaly_id for a in group],
                 signal_highlights=_signal_highlights(group),
                 supporting_metrics=_merged_metrics(group),
-                summary=_summary(symbol, types, score),
+                summary=_summary(symbol, types, score, components),
                 source_anomaly_types=types,
+                score_components=components,
             )
         )
 

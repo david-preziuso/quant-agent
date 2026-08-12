@@ -147,7 +147,10 @@ async def test_memory_proceed_and_persist(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_memory_skip_near_duplicate(db_session: AsyncSession):
+async def test_memory_near_duplicate_creates_follow_up(db_session: AsyncSession):
+    """Near-duplicate of inconclusive prior → FOLLOW_UP (not terminal SKIP)."""
+    from app.db.models import EvaluationRecord
+
     run = ResearchRun(
         trigger=ResearchTrigger.MANUAL.value,
         state=ResearchRunState.HYPOTHESES_GENERATED.value,
@@ -166,6 +169,18 @@ async def test_memory_skip_near_duplicate(db_session: AsyncSession):
     prior = _hypothesis(statement)
     emb = bag_of_words_embedding(statement)
     await _seed_hypothesis(db_session, run, prior, emb)
+    db_session.add(
+        EvaluationRecord(
+            hypothesis_id=prior.hypothesis_id,
+            status="NEEDS_MORE_RESEARCH",
+            validation_score=55,
+            payload={
+                "risk_flags": ["WEAK_SAMPLE_SIZE"],
+                "weaknesses": ["Only 5 qualifying events were observed."],
+            },
+        )
+    )
+    await db_session.flush()
 
     twin = _hypothesis(statement)
     db_session.add(
@@ -187,9 +202,78 @@ async def test_memory_skip_near_duplicate(db_session: AsyncSession):
         persist_embedding=True,
         force_fallback=True,
     )
-    assert decision.action == MemoryAction.SKIP
+    assert decision.action == MemoryAction.FOLLOW_UP
+    assert decision.follow_up_kind is not None
     assert prior.hypothesis_id in decision.similar_hypothesis_ids
-    # SKIP should not write a new embedding
+    assert decision.lineage.get("action_taken") == MemoryAction.FOLLOW_UP.value
+
+
+@pytest.mark.asyncio
+async def test_memory_rejected_duplicate_not_rerun(db_session: AsyncSession):
+    from app.db.models import EvaluationRecord
+
+    run = ResearchRun(
+        trigger=ResearchTrigger.MANUAL.value,
+        state=ResearchRunState.HYPOTHESES_GENERATED.value,
+        metadata_={},
+        counts={},
+        ranked_finding_ids=[],
+    )
+    db_session.add(run)
+    await db_session.flush()
+
+    statement = (
+        "identical rejected mean reversion after volatility spike for single name testing"
+    )
+    prior = _hypothesis(statement)
+    emb = bag_of_words_embedding(statement)
+    await _seed_hypothesis(db_session, run, prior, emb)
+    db_session.add(
+        EvaluationRecord(
+            hypothesis_id=prior.hypothesis_id,
+            status="REJECTED",
+            validation_score=20,
+            payload={"risk_flags": ["POOR_SHARPE"], "weaknesses": ["Negative edge."]},
+        )
+    )
+    await db_session.flush()
+
+    twin = _hypothesis(statement)
+    twin = twin.model_copy(
+        update={"asset_universe": ["AAPL"], "holding_period": 10, "hypothesis_type": HypothesisType.MOMENTUM}
+    )
+    # Ensure same params as prior payload
+    prior_row = await db_session.get(HypothesisRecord, prior.hypothesis_id)
+    assert prior_row is not None
+    twin = twin.model_copy(
+        update={
+            "asset_universe": list((prior_row.payload or {}).get("asset_universe") or ["AAPL"]),
+            "holding_period": int((prior_row.payload or {}).get("holding_period") or 10),
+            "hypothesis_type": HypothesisType(
+                (prior_row.payload or {}).get("hypothesis_type") or "MOMENTUM"
+            ),
+        }
+    )
+    db_session.add(
+        HypothesisRecord(
+            id=twin.hypothesis_id,
+            research_run_id=run.id,
+            title=twin.title,
+            status="GENERATED",
+            confidence=twin.confidence,
+            payload=twin.model_dump(mode="json"),
+        )
+    )
+    await db_session.flush()
+
+    agent = ResearchMemoryAgent()
+    decision = await agent.run(
+        db_session,
+        SimilarityQuery(hypothesis=twin),
+        persist_embedding=True,
+        force_fallback=True,
+    )
+    assert decision.action == MemoryAction.DUPLICATE_REJECT
     rows = (
         await db_session.execute(
             select(HypothesisEmbedding).where(
@@ -198,6 +282,10 @@ async def test_memory_skip_near_duplicate(db_session: AsyncSession):
         )
     ).scalars().all()
     assert len(rows) == 0
+
+
+# Backward-compatible alias name used by older references
+test_memory_skip_near_duplicate = test_memory_near_duplicate_creates_follow_up
 
 
 @pytest.mark.asyncio

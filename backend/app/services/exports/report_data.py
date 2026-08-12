@@ -103,6 +103,14 @@ class ExperimentSection(BaseModel):
     # When true, equity/metrics came from a prior near-duplicate in research memory
     equity_from_memory: bool = False
     memory_source_title: str | None = None
+    memory_action: str | None = None
+    unresolved_reason: str | None = None
+    memory_follow_up_title: str | None = None
+    memory_follow_up_status: str | None = None
+    disposition: str | None = None
+    score_components: dict[str, float] = Field(default_factory=dict)
+    event_mean_excess_return: float | None = None
+    portfolio_excess_return: float | None = None
 
 
 class ResearchReportData(BaseModel):
@@ -229,8 +237,13 @@ async def build_research_report_data(
         return None
 
     prior_ids: list[UUID] = []
+    memory_outcomes = {
+        "SKIPPED_DUPLICATE",
+        "FOLLOW_UP_CREATED",
+        "DUPLICATE_REJECTED",
+    }
     for h in hyp_rows:
-        if (h.pipeline_outcome or "") != "SKIPPED_DUPLICATE":
+        if (h.pipeline_outcome or "") not in memory_outcomes:
             continue
         if h.backtest_result is not None:
             continue
@@ -278,6 +291,12 @@ async def build_research_report_data(
         equity: list[dict[str, Any]] = []
         equity_from_memory = False
         memory_source_title: str | None = None
+        # Canonical display fields — never mix current-run narrative with prior metrics
+        display_title = h.title
+        display_statement = str(payload.get("hypothesis_statement") or "")
+        display_symbol = symbol
+        display_universe = list(universe)
+
         if h.backtest_result:
             try:
                 metrics = PerformanceMetrics.model_validate(h.backtest_result.metrics or {})
@@ -285,44 +304,59 @@ async def build_research_report_data(
                 metrics = None
             equity = list(h.backtest_result.equity_curve or [])
 
-        skipped = (h.pipeline_outcome or "") == "SKIPPED_DUPLICATE"
+        outcome = h.pipeline_outcome or ""
+        memory_hit = outcome in memory_outcomes
         dup_note = None
         similar = mem.get("similar_hypothesis_ids") or mem.get("duplicate_hypothesis_ids") or []
         dup_id = _dup_id_for(h)
-        if skipped:
+        if memory_hit:
             dup_note = (
-                "Skipped because substantially similar research already exists "
-                "in Research Memory."
+                mem.get("reason")
+                or "Matched a substantially similar experiment in Research Memory."
             )
-            prev_title = title_by_id.get(str(dup_id)) if dup_id else None
+            prev_title = title_by_id.get(str(dup_id)) if dup_id else mem.get("previous_title")
             memory_skips.append(
                 {
                     "hypothesis_title": h.title,
-                    "outcome": "SKIPPED_DUPLICATE",
+                    "outcome": outcome,
                     "previous_title": prev_title,
                     "previous_classification": mem.get("previous_classification"),
                     "similarity_score": mem.get("similarity_score"),
-                    "previous_research_date": mem.get("previous_research_date"),
+                    "previous_research_date": mem.get("previous_run_date")
+                    or mem.get("previous_research_date"),
+                    "action": mem.get("action"),
+                    "unresolved_reason": mem.get("unresolved_reason"),
+                    "follow_up_title": mem.get("follow_up_title"),
                 }
             )
             # Reuse prior empirical path so the brief can still chart results.
+            # Canonical object = prior experiment when metrics/chart come from memory.
             if not equity and dup_id and dup_id in prior_by_id:
                 prior = prior_by_id[dup_id]
+                prior_payload = prior.payload or {}
+                equity_from_memory = True
+                memory_source_title = prior.title
+                display_title = prior.title
+                display_statement = str(
+                    prior_payload.get("hypothesis_statement") or prior.title
+                )
+                prior_universe = list(prior_payload.get("asset_universe") or [])
+                if prior_universe:
+                    display_universe = prior_universe
+                    display_symbol = prior_universe[0]
                 if prior.backtest_result and prior.backtest_result.equity_curve:
                     equity = list(prior.backtest_result.equity_curve or [])
-                    equity_from_memory = True
-                    memory_source_title = prior.title
-                    if metrics is None and prior.backtest_result.metrics:
-                        try:
-                            metrics = PerformanceMetrics.model_validate(
-                                prior.backtest_result.metrics or {}
-                            )
-                        except Exception:  # noqa: BLE001
-                            metrics = None
-                    if not plan_payload and prior.plan and prior.plan.payload:
-                        plan_payload = prior.plan.payload
-                    if h.evaluation is None and prior.evaluation:
-                        ev_payload = prior.evaluation.payload or {}
+                if metrics is None and prior.backtest_result and prior.backtest_result.metrics:
+                    try:
+                        metrics = PerformanceMetrics.model_validate(
+                            prior.backtest_result.metrics or {}
+                        )
+                    except Exception:  # noqa: BLE001
+                        metrics = None
+                if not plan_payload and prior.plan and prior.plan.payload:
+                    plan_payload = prior.plan.payload
+                if h.evaluation is None and prior.evaluation:
+                    ev_payload = prior.evaluation.payload or {}
 
         follow = rec_by_hyp.get(str(h.id))
         root_id = str(h.root_hypothesis_id or h.id)
@@ -345,12 +379,16 @@ async def build_research_report_data(
             None,
         )
 
+        score_components = {}
+        if matched_brief and getattr(matched_brief.opportunity, "score_components", None):
+            score_components = dict(matched_brief.opportunity.score_components or {})
+
         experiments.append(
             ExperimentSection(
                 hypothesis_id=h.id,
-                title=h.title,
-                symbol=symbol,
-                asset_universe=universe,
+                title=display_title,
+                symbol=display_symbol,
+                asset_universe=display_universe,
                 research_type=str(
                     payload.get("research_type")
                     or (
@@ -371,7 +409,7 @@ async def build_research_report_data(
                 queue_item_id=str(payload.get("queue_item_id") or "") or None,
                 selection_reason=str(payload.get("selection_reason") or "") or None,
                 ai_confidence=h.confidence,
-                hypothesis_statement=str(payload.get("hypothesis_statement") or ""),
+                hypothesis_statement=display_statement,
                 rationale=str(payload.get("rationale") or ""),
                 expected_behavior=str(payload.get("expected_behavior") or ""),
                 holding_period=payload.get("holding_period")
@@ -380,7 +418,7 @@ async def build_research_report_data(
                 or report_payload.get("research_question"),
                 pipeline_outcome=h.pipeline_outcome,
                 pipeline_reason=h.pipeline_reason,
-                skipped_duplicate=skipped,
+                skipped_duplicate=memory_hit,
                 duplicate_note=dup_note,
                 duplicate_similarity=mem.get("similarity_score"),
                 duplicate_hypothesis_id=str(dup_id) if dup_id else None,
@@ -392,11 +430,15 @@ async def build_research_report_data(
                 benchmark=plan_payload.get("benchmark") or payload.get("benchmark"),
                 transaction_cost_bps=plan_payload.get("transaction_cost_bps"),
                 validation_method=(
-                    "Walk-forward"
-                    if (plan_payload.get("walk_forward") or {}).get("enabled")
-                    else "In-sample backtest"
+                    "Out-of-sample chronological split"
+                    if (plan_payload.get("out_of_sample_start") or plan_payload.get("in_sample_end"))
+                    else (
+                        "Walk-forward"
+                        if (plan_payload.get("walk_forward") or {}).get("enabled")
+                        else "In-sample backtest"
+                    )
                 ),
-                reached_backtest=h.backtest_result is not None,
+                reached_backtest=h.backtest_result is not None and not equity_from_memory,
                 metrics=metrics,
                 validation_score=(
                     h.evaluation.validation_score
@@ -420,6 +462,7 @@ async def build_research_report_data(
                         and prior_by_id[dup_id].evaluation
                         else None
                     )
+                    or mem.get("previous_classification")
                     or h.pipeline_outcome
                 ),
                 strengths=list(ev_payload.get("strengths") or report_payload.get("strengths") or []),
@@ -454,15 +497,35 @@ async def build_research_report_data(
                     else []
                 ),
                 source_anomalies=[str(x) for x in (payload.get("source_anomalies") or [])],
-                followup_title=follow.title if follow else None,
-                followup_question=follow.research_question if follow else None,
+                followup_title=follow.title if follow else mem.get("follow_up_title"),
+                followup_question=follow.research_question
+                if follow
+                else mem.get("follow_up_research_question"),
                 followup_priority=follow.priority if follow else None,
-                followup_status=follow.status if follow else None,
+                followup_status=follow.status if follow else (
+                    "PROPOSED" if mem.get("follow_up_title") else None
+                ),
                 thread_id=thread.id if thread else None,
                 thread_status=thread.status if thread else None,
                 equity_curve=equity,
                 equity_from_memory=equity_from_memory,
                 memory_source_title=memory_source_title,
+                memory_action=mem.get("action"),
+                unresolved_reason=mem.get("unresolved_reason"),
+                memory_follow_up_title=mem.get("follow_up_title"),
+                memory_follow_up_status=(
+                    follow.status if follow else ("PROPOSED" if mem.get("follow_up_title") else None)
+                ),
+                disposition=mem.get("disposition") or outcome,
+                score_components=score_components,
+                event_mean_excess_return=(
+                    float(metrics.event_mean_excess_return)
+                    if metrics and metrics.event_mean_excess_return is not None
+                    else None
+                ),
+                portfolio_excess_return=(
+                    float(metrics.excess_return) if metrics else None
+                ),
             )
         )
 

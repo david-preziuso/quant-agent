@@ -55,9 +55,13 @@ def _safe(text: Any) -> str:
         "\u2193": "->",
         "\u2192": "->",
         "\u2260": "!=",
+        "\u2265": ">=",
+        "\u2264": "<=",
     }
     for a, b in replacements.items():
         s = s.replace(a, b)
+    # Common malformed "need ? 20" from ≥ stripped earlier upstream
+    s = s.replace("need ? ", "need at least ")
     return s.encode("latin-1", errors="replace").decode("latin-1")
 
 
@@ -81,24 +85,31 @@ def _clip(text: str | None, limit: int) -> str:
 
 
 def _pick_featured(experiments: list[ExperimentSection]) -> ExperimentSection | None:
-    """Prefer a fresh backtest; otherwise a memory-reused curve from a skip."""
+    """Prefer a fresh backtest; otherwise a memory-reused / follow-up lineage experiment."""
     with_curve = [e for e in experiments if len(e.equity_curve) >= 2]
     fresh = [e for e in with_curve if e.reached_backtest]
     pool = fresh or with_curve
     if not pool:
-        # last resort: any completed backtest even without curve
+        # Prefer memory follow-up lineage even without a curve
+        memoryish = [
+            e
+            for e in experiments
+            if e.skipped_duplicate
+            or (e.pipeline_outcome or "")
+            in {"FOLLOW_UP_CREATED", "SKIPPED_DUPLICATE", "DUPLICATE_REJECTED"}
+        ]
         completed = [e for e in experiments if e.reached_backtest]
-        if not completed:
+        pool = memoryish or completed
+        if not pool:
             return None
-        pool = completed
 
     def key(e: ExperimentSection) -> tuple:
-        cls = (e.classification or e.pipeline_outcome or "").upper()
+        cls = (e.classification or e.previous_classification or e.pipeline_outcome or "").upper()
         score = e.validation_score if e.validation_score is not None else -1
         excess = abs(e.metrics.excess_return) if e.metrics else 0.0
-        # Prefer fresh over memory-reused
-        mem_penalty = 1 if e.equity_from_memory else 0
-        return (mem_penalty, _CLASS_RANK.get(cls, 9), -score, -excess)
+        mem_penalty = 1 if e.equity_from_memory or e.skipped_duplicate else 0
+        has_follow = 0 if (e.memory_follow_up_title or e.followup_title) else 1
+        return (mem_penalty, has_follow, _CLASS_RANK.get(cls, 9), -score, -excess)
 
     return sorted(pool, key=key)[0]
 
@@ -250,16 +261,26 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
             ("Anomalies", str(c.anomalies_detected)),
             ("Opportunities", str(c.opportunities_identified)),
             ("Hypotheses", str(c.hypotheses_generated)),
-            ("Backtested", str(c.strategies_backtested)),
-            (
-                "Outcomes",
-                f"P{c.promising} / N{c.needs_more_research} / "
-                f"I{c.insufficient_evidence} / R{c.rejected}",
-            ),
+            ("Memory hits", str(getattr(c, "memory_matches", 0) or c.duplicates_skipped)),
+            ("Follow-ups", str(getattr(c, "followups_generated", 0) or getattr(c, "follow_ups_created", 0))),
         ]
     )
-    if c.duplicates_skipped:
-        pdf.muted(f"{c.duplicates_skipped} near-duplicate hypotheses skipped via research memory.")
+    pdf.metric_row(
+        [
+            ("Backtested", str(c.strategies_backtested)),
+            ("Promising", str(c.promising)),
+            ("Needs more", str(c.needs_more_research)),
+            ("Insufficient", str(c.insufficient_evidence)),
+            ("Rejected", str(c.rejected)),
+            ("Dup reject", str(getattr(c, "duplicate_rejected", 0))),
+        ]
+    )
+    if c.duplicates_skipped or getattr(c, "follow_ups_created", 0):
+        pdf.muted(
+            f"Research Memory: {c.duplicates_skipped} legacy skips, "
+            f"{getattr(c, 'follow_ups_created', 0)} follow-ups created, "
+            f"{getattr(c, 'duplicate_rejected', 0)} duplicate rejects."
+        )
 
     # Market observations (top 3)
     pdf.section("Market Observations")
@@ -276,68 +297,107 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
 
     # What the AI learned
     pdf.section("What the AI Learned")
-    learnings = data.what_the_ai_learned[:3]
+    learnings = data.what_the_ai_learned[:4]
     if not learnings:
-        pdf.muted("No completed-experiment learnings available.")
+        pdf.muted("No research-memory or completed-experiment learnings available.")
     for learning in learnings:
+        kind = getattr(learning, "learning_kind", None)
+        kind_label = ""
+        if kind is not None:
+            kind_label = f" [{kind.value}]" if hasattr(kind, "value") else f" [{kind}]"
         label = learning.symbol or learning.hypothesis_title
         cls = learning.classification.value if learning.classification else ""
-        prefix = f"{label}" + (f" [{cls}]" if cls else "")
+        prefix = f"{label}" + (f" [{cls}]" if cls else "") + kind_label
         pdf.bullet(f"{prefix} — {_clip(learning.statement, 160)}")
 
     # Featured experiment + chart
     featured = _pick_featured(data.experiments)
     pdf.section("Featured Experiment")
     if featured is None:
-        if data.counts.duplicates_skipped:
+        if data.counts.duplicates_skipped or getattr(data.counts, "follow_ups_created", 0):
             pdf.muted(
-                "No equity chart — this run skipped all hypotheses as near-duplicates "
-                "and no prior backtest curve was available to reuse."
+                "No newly backtested experiment this run — Research Memory matched "
+                "prior work and proposed follow-ups where evidence was unresolved."
             )
         else:
             pdf.muted("No hypotheses reached backtesting in this run.")
     else:
-        display_title = (
-            featured.memory_source_title
-            if featured.equity_from_memory and featured.memory_source_title
-            else featured.title
-        )
+        display_title = featured.title
         cls = featured.classification or featured.pipeline_outcome or "-"
         pdf.set_font("Helvetica", "B", 9)
         pdf.set_text_color(25, 25, 25)
         pdf.cell(0, 4.5, _safe(_clip(display_title, 90)), new_x="LMARGIN", new_y="NEXT")
-        pdf.muted(
-            f"{cls}"
-            + (
-                f"  ·  empirical {featured.validation_score}/100"
-                if featured.validation_score is not None
-                else ""
-            )
-            + (
-                f"  ·  {featured.backtest_start} to {featured.backtest_end}"
-                if featured.backtest_start and featured.backtest_end
-                else ""
-            )
-            + (f"  ·  bench {featured.benchmark}" if featured.benchmark else "")
-        )
-        if featured.equity_from_memory:
-            src = featured.memory_source_title or "prior experiment"
+
+        if featured.skipped_duplicate or featured.equity_from_memory:
+            sim = featured.duplicate_similarity
             pdf.muted(
-                f"Chart reused from research memory ({_clip(src, 70)}) — "
-                "this run did not re-backtest a near-duplicate hypothesis."
+                "Source: Research Memory"
+                + (f"  ·  Similarity: {sim:.2f}" if isinstance(sim, (int, float)) else "")
+                + (
+                    f"  ·  Previous Status: {featured.previous_classification}"
+                    if featured.previous_classification
+                    else ""
+                )
             )
-        elif featured.hypothesis_statement:
-            pdf.body(_clip(featured.hypothesis_statement, 180), size=8, leading=3.8)
+            if featured.unresolved_reason:
+                pdf.body(
+                    _clip(f"Why unresolved: {featured.unresolved_reason}", 180),
+                    size=8,
+                    leading=3.8,
+                )
+            action = featured.memory_action or featured.disposition or "MEMORY_REUSED"
+            follow_title = featured.memory_follow_up_title or featured.followup_title
+            follow_status = featured.memory_follow_up_status or featured.followup_status
+            if follow_title:
+                pdf.body(
+                    _clip(
+                        f"Action this run: proposed follow-up “{follow_title}” "
+                        f"({follow_status or 'PROPOSED'} / NOT QUEUED unless autonomous queue enabled).",
+                        200,
+                    ),
+                    size=8,
+                    leading=3.8,
+                )
+            else:
+                pdf.muted(f"Action this run: {action} — not re-backtested as a near-duplicate.")
+        else:
+            pdf.muted(
+                f"{cls}"
+                + (
+                    f"  ·  empirical {featured.validation_score}/100"
+                    if featured.validation_score is not None
+                    else ""
+                )
+                + (
+                    f"  ·  {featured.backtest_start} to {featured.backtest_end}"
+                    if featured.backtest_start and featured.backtest_end
+                    else ""
+                )
+                + (f"  ·  bench {featured.benchmark}" if featured.benchmark else "")
+            )
+            if featured.hypothesis_statement:
+                pdf.body(_clip(featured.hypothesis_statement, 180), size=8, leading=3.8)
+
+        if featured.score_components:
+            comps = "; ".join(
+                f"{k} {int(round(v))}" for k, v in featured.score_components.items()
+            )
+            pdf.muted(f"Opportunity score drivers: {comps}")
 
         m = featured.metrics
         if m:
             pdf.metric_row(
                 [
                     ("Return", _pct(m.total_return)),
-                    ("Excess", _pct(m.excess_return)),
+                    ("Port. excess", _pct(m.excess_return)),
+                    (
+                        "Event excess",
+                        _pct(m.event_mean_excess_return)
+                        if m.event_mean_excess_return is not None
+                        else "-",
+                    ),
                     ("Sharpe", _num(m.sharpe)),
                     ("Max DD", _pct(m.max_drawdown)),
-                    ("Win rate", _pct(m.win_rate)),
                     ("Trades", str(m.n_trades)),
                 ]
             )
@@ -376,14 +436,25 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
     recs = data.recommendations[:2]
     if not recs:
         if data.what_happens_next and data.what_happens_next.summary:
-            pdf.body(_clip(data.what_happens_next.summary, 200), size=8.5)
+            pdf.body(_clip(data.what_happens_next.summary, 220), size=8.5)
         else:
             pdf.muted("No follow-up recommendations were generated.")
     else:
         for rec in recs:
+            status = rec.status.value if hasattr(rec.status, "value") else str(rec.status)
+            queue_label = (
+                "QUEUED"
+                if status == "QUEUED"
+                else "PROPOSED / NOT QUEUED"
+            )
             pdf.bullet(
-                f"{rec.title} [{rec.priority.value}] — "
+                f"[{queue_label}] {rec.title} [{rec.priority.value}] — "
                 + _clip(rec.research_question or rec.rationale, 140)
+            )
+        if data.what_happens_next and data.what_happens_next.queued_count == 0:
+            pdf.muted(
+                "Follow-ups above are proposed from experiment/memory state; "
+                "they are not queued unless autonomous follow-up execution is enabled."
             )
         if len(data.recommendations) > 2:
             pdf.muted(f"+{len(data.recommendations) - 2} more follow-ups on the dashboard")

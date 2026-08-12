@@ -99,7 +99,9 @@ def _what_happens_next(recommendations: list) -> WhatHappensNext:
         )[0]
 
     summary = (
-        f"{len(proposed)} follow-up experiment{'s' if len(proposed) != 1 else ''} proposed · "
+        f"{len(proposed)} follow-up experiment{'s' if len(proposed) != 1 else ''} "
+        f"PROPOSED"
+        f"{' (NOT QUEUED)' if not queued else ''} · "
         f"{len(queued)} currently queued · "
         f"{len(deferred)} deferred · "
         f"{len(awaiting)} awaiting results"
@@ -226,16 +228,27 @@ async def assemble_research_brief(
                 metrics_by_hid[str(bt.hypothesis_id)] = None
 
     observations = synthesize_market_observations(opportunities, limit=5)
+    memory_meta_by_hid: dict[str, dict] = {}
+    for row in hyp_rows:
+        meta = row.memory_metadata or (row.payload or {}).get("memory_metadata") or {}
+        if isinstance(meta, dict) and meta:
+            memory_meta_by_hid[str(row.id)] = meta
     learnings = synthesize_learnings(
         hypotheses=hypotheses,
         reports_by_hid=reports_by_hid,
         hyp_outcomes=hyp_outcomes,
         metrics_by_hid=metrics_by_hid,
+        memory_meta_by_hid=memory_meta_by_hid,
     )
     actual_dups = sum(
         1
         for h in hyp_rows
-        if h.pipeline_outcome == HypothesisPipelineOutcome.SKIPPED_DUPLICATE.value
+        if h.pipeline_outcome
+        in {
+            HypothesisPipelineOutcome.SKIPPED_DUPLICATE.value,
+            HypothesisPipelineOutcome.FOLLOW_UP_CREATED.value,
+            HypothesisPipelineOutcome.DUPLICATE_REJECTED.value,
+        }
     )
     dup_note = duplicate_note(actual_dups)
 
@@ -246,7 +259,7 @@ async def assemble_research_brief(
 
     # Recommendations: load or generate from completed experiments
     recommendations = await load_recommendations(session, run_id)
-    if not recommendations and persist_recommendations:
+    if persist_recommendations:
         eval_rows = (
             await session.execute(
                 select(EvaluationRecord).where(
@@ -256,6 +269,11 @@ async def assemble_research_brief(
         ).scalars().all() if hyp_rows else []
         eval_by_hid = {str(e.hypothesis_id): e for e in eval_rows}
         opp_score_by_id = {str(o.opportunity_id): o.opportunity_score for o in opportunities}
+        already_sourced = {
+            str(r.source_hypothesis_id)
+            for r in recommendations
+            if r.source_hypothesis_id is not None
+        }
 
         generated = []
         for h in hypotheses:
@@ -269,7 +287,14 @@ async def assemble_research_brief(
                 HypothesisPipelineOutcome.INSUFFICIENT_EVIDENCE.value,
             } and report is None:
                 continue
-            if outcome == HypothesisPipelineOutcome.SKIPPED_DUPLICATE.value:
+            if outcome in {
+                HypothesisPipelineOutcome.SKIPPED_DUPLICATE.value,
+                HypothesisPipelineOutcome.FOLLOW_UP_CREATED.value,
+                HypothesisPipelineOutcome.DUPLICATE_REJECTED.value,
+            }:
+                # Memory node already created actionable follow-ups / reject dispositions.
+                continue
+            if hid in already_sourced:
                 continue
             ev = eval_by_hid.get(hid)
             payload = ev.payload if ev else {}
@@ -316,6 +341,7 @@ async def assemble_research_brief(
                 session,
                 research_run_id=run_id,
                 items=generated,
+                append=True,
             )
 
     learning_loops = build_learning_loops(

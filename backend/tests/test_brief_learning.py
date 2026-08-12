@@ -108,13 +108,16 @@ def test_learnings_exclude_uuids_and_duplicates():
         },
         metrics_by_hid={str(h.hypothesis_id): _metrics()},
     )
-    assert len(learnings) == 1
-    assert learnings[0].classification == EvaluationStatus.REJECTED
-    assert assert_no_raw_ids(learnings[0].statement)
-    assert str(h.hypothesis_id) not in learnings[0].statement
-    assert "0.02" in learnings[0].statement or "Sharpe" in learnings[0].statement
-    assert abs(learnings[0].grounded_metrics["sharpe"] - 0.02) < 1e-9
-    assert abs(learnings[0].grounded_metrics["max_drawdown"] - (-0.622)) < 1e-9
+    empirical = [L for L in learnings if L.learning_kind.value == "EMPIRICAL"]
+    memory = [L for L in learnings if L.learning_kind.value == "RESEARCH_MEMORY"]
+    assert len(empirical) == 1
+    assert memory  # memory activity also produces learnings
+    assert empirical[0].classification == EvaluationStatus.REJECTED
+    assert assert_no_raw_ids(empirical[0].statement)
+    assert str(h.hypothesis_id) not in empirical[0].statement
+    assert "0.02" in empirical[0].statement or "Sharpe" in empirical[0].statement
+    assert abs(empirical[0].grounded_metrics["sharpe"] - 0.02) < 1e-9
+    assert abs(empirical[0].grounded_metrics["max_drawdown"] - (-0.622)) < 1e-9
 
     note = duplicate_note(3)
     assert note is not None
@@ -176,7 +179,11 @@ def test_insufficient_evidence_generates_data_expansion_recommendation():
         opportunity_score=80,
     )
     assert rec.status == RecommendationStatus.PROPOSED
-    assert "broader" in rec.proposed_change.lower() or "extend" in rec.proposed_change.lower()
+    assert (
+        "expand" in rec.proposed_change.lower()
+        or "universe" in rec.proposed_change.lower()
+        or "extend" in rec.proposed_change.lower()
+    )
     assert "insufficient" in rec.rationale.lower()
     assert rec.source_hypothesis_id == h.hypothesis_id
 

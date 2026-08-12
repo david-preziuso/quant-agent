@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.backtesting.engine import backtest_result_metrics, run_backtest
 from app.db.models import BacktestResultRecord
 from app.logging_config import get_logger
-from app.schemas.domain import BacktestResult, ResearchPlan
+from app.schemas.domain import BacktestResult, ExperimentMode, ResearchPlan, ValidationStage
 from app.services.market_data import Downloader, ingest_universe
 
 logger = get_logger(__name__)
@@ -29,8 +29,16 @@ class BacktestingAgent:
         research_run_id: UUID | None = None,
         persist: bool = True,
     ) -> BacktestResult:
-        symbols = list(dict.fromkeys([*(s.upper() for s in plan.asset_universe), plan.benchmark.upper()]))
-        # Extra warmup for rolling features (SMA_50 etc.)
+        from app.services.event_study import (
+            aggregate_event_metrics,
+            attach_event_matched_excess,
+            run_event_study,
+        )
+        from app.services.oos_validation import apply_oos_split_to_plan
+
+        symbols = list(
+            dict.fromkeys([*(s.upper() for s in plan.asset_universe), plan.benchmark.upper()])
+        )
         span_days = max((plan.backtest_end - plan.backtest_start).days, 1)
         lookback_days = span_days + 90
 
@@ -50,17 +58,97 @@ class BacktestingAgent:
         bench_key = plan.benchmark.upper()
         benchmark_frame = bars.get(bench_key)
 
-        trades, equity_curve = run_backtest(
-            plan,
-            asset_bars,
-            benchmark_frame=benchmark_frame,
+        working_plan = plan
+        if plan.validation_stage in {
+            ValidationStage.OUT_OF_SAMPLE,
+            ValidationStage.ROBUSTNESS,
+        } and plan.in_sample_end is None:
+            working_plan = apply_oos_split_to_plan(plan)
+
+        use_event_study = (
+            working_plan.experiment_mode == ExperimentMode.EVENT_STUDY
+            or len(working_plan.asset_universe) >= 5
         )
-        metrics = backtest_result_metrics(trades, equity_curve)
+
+        if use_event_study:
+            bt_start = working_plan.backtest_start
+            if (
+                working_plan.validation_stage
+                in {ValidationStage.OUT_OF_SAMPLE, ValidationStage.ROBUSTNESS}
+                and working_plan.out_of_sample_start is not None
+            ):
+                bt_start = working_plan.out_of_sample_start
+            trades, metrics = run_event_study(
+                asset_universe=list(working_plan.asset_universe),
+                bars_by_symbol=asset_bars,
+                entry_rules=working_plan.entry_rules,
+                exit_rules=working_plan.exit_rules,
+                transaction_cost_bps=working_plan.transaction_cost_bps,
+                backtest_start=bt_start,
+                backtest_end=working_plan.backtest_end,
+                benchmark_frame=benchmark_frame,
+            )
+            # Still build a portfolio equity curve for the primary holding period
+            # so dashboards/PDF retain a chart when possible.
+            portfolio_plan = working_plan.model_copy(
+                update={"experiment_mode": ExperimentMode.PORTFOLIO}
+            )
+            _pf_trades, equity_curve = run_backtest(
+                portfolio_plan,
+                asset_bars,
+                benchmark_frame=benchmark_frame,
+            )
+            if equity_curve:
+                base = backtest_result_metrics(_pf_trades, equity_curve)
+                metrics = aggregate_event_metrics(trades, equity_curve_metrics=base)
+        else:
+            trades, equity_curve = run_backtest(
+                working_plan,
+                asset_bars,
+                benchmark_frame=benchmark_frame,
+            )
+            trades = attach_event_matched_excess(trades, benchmark_frame)
+            base = backtest_result_metrics(trades, equity_curve)
+            metrics = aggregate_event_metrics(trades, equity_curve_metrics=base)
+
+        if working_plan.in_sample_end and working_plan.out_of_sample_start:
+            is_trades = [
+                t
+                for t in trades
+                if (t.signal_date or t.entry_date) <= working_plan.in_sample_end
+            ]
+            oos_trades = [
+                t
+                for t in trades
+                if (t.signal_date or t.entry_date) >= working_plan.out_of_sample_start
+            ]
+            is_m = aggregate_event_metrics(is_trades)
+            oos_m = aggregate_event_metrics(oos_trades)
+            metrics = metrics.model_copy(
+                update={
+                    "in_sample_metrics": {
+                        "n_trades": float(is_m.n_trades),
+                        "event_mean_excess_return": float(
+                            is_m.event_mean_excess_return or 0.0
+                        ),
+                        "win_rate": float(is_m.win_rate),
+                        "average_trade_return": float(is_m.average_trade_return),
+                    },
+                    "out_of_sample_metrics": {
+                        "n_trades": float(oos_m.n_trades),
+                        "event_mean_excess_return": float(
+                            oos_m.event_mean_excess_return or 0.0
+                        ),
+                        "win_rate": float(oos_m.win_rate),
+                        "average_trade_return": float(oos_m.average_trade_return),
+                    },
+                }
+            )
 
         result = BacktestResult(
             plan_id=plan.plan_id,
             hypothesis_id=plan.hypothesis_id,
-            config_snapshot=plan.model_dump(mode="json"),
+            config_snapshot=working_plan.model_dump(mode="json"),
             metrics=metrics,
             trades=trades,
             equity_curve=equity_curve,
@@ -72,6 +160,7 @@ class BacktestingAgent:
             n_trades=metrics.n_trades,
             total_return=metrics.total_return,
             sharpe=metrics.sharpe,
+            event_mean_excess=metrics.event_mean_excess_return,
         )
 
         if persist and research_run_id is not None:

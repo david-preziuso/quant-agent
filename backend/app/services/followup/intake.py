@@ -110,9 +110,12 @@ async def intake_followups_for_run(
                 continue
 
             domain_rec = recommendation_from_row(rec)
+            from app.services.universe import get_universe_symbols
+
             child = build_child_hypothesis_from_recommendation(
                 recommendation=domain_rec,
                 parent=parent,
+                universe_symbols=get_universe_symbols(),
             )
 
             opportunity = None

@@ -15,6 +15,7 @@ from app.schemas.agents import PlanningRequest
 from app.schemas.domain import (
     EntryRules,
     ExitRules,
+    ExperimentMode,
     FeatureName,
     Hypothesis,
     ResearchPlan,
@@ -88,6 +89,11 @@ def hypothesis_to_plan(
         benchmark=hypothesis.benchmark or "SPY",
         transaction_cost_bps=5.0,
         walk_forward=WalkForwardConfig(enabled=False),
+        experiment_mode=(
+            ExperimentMode.EVENT_STUDY
+            if len(hypothesis.asset_universe) >= 5
+            else ExperimentMode.PORTFOLIO
+        ),
         evaluation_metrics=list(DEFAULT_EVALUATION_METRICS),
     )
 

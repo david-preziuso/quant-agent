@@ -1,0 +1,348 @@
+"""Event-study / cross-sectional backtest with event-matched benchmark excess."""
+
+from __future__ import annotations
+
+from datetime import date
+
+import numpy as np
+import pandas as pd
+
+from app.agents.backtesting.engine import _as_date, _entry_price, evaluate_rules
+from app.schemas.domain import (
+    EntryRules,
+    ExitRules,
+    PerformanceMetrics,
+    TradeRecord,
+)
+from app.services.features import enrich_ohlcv
+
+
+def _signal_inputs(row: pd.Series) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for key in (
+        "return_1d",
+        "return_5d",
+        "return_10d",
+        "return_20d",
+        "volume_zscore_30d",
+        "volatility_20d",
+        "abs_return_1d",
+    ):
+        if key in row.index:
+            val = row[key]
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(f):
+                out[key] = f
+    return out
+
+
+def _forward_return(
+    enriched: pd.DataFrame,
+    dates: list[date],
+    entry_idx: int,
+    horizon: int,
+    side: str,
+    cost_frac: float,
+) -> tuple[date, date, float, float, float] | None:
+    """Return (entry_date, exit_date, entry_px, exit_px, net_return) or None."""
+    n = len(enriched)
+    if entry_idx >= n:
+        return None
+    exit_idx = entry_idx + max(horizon, 1) - 1
+    if exit_idx >= n:
+        return None
+    entry_px = _entry_price(enriched, entry_idx)
+    if entry_px is None or entry_px <= 0:
+        return None
+    exit_px = float(enriched.iloc[exit_idx]["close"])
+    if exit_px <= 0 or np.isnan(exit_px):
+        return None
+    if side == "LONG":
+        gross = exit_px / entry_px - 1.0
+    else:
+        gross = entry_px / exit_px - 1.0
+    net = gross - 2.0 * cost_frac
+    return dates[entry_idx], dates[exit_idx], float(entry_px), float(exit_px), float(net)
+
+
+def benchmark_return_over_window(
+    benchmark_frame: pd.DataFrame | None,
+    entry_date: date,
+    exit_date: date,
+) -> float | None:
+    """SPY (or bench) close-to-close return over the exact trade window."""
+    if benchmark_frame is None or benchmark_frame.empty:
+        return None
+    bf = enrich_ohlcv(benchmark_frame).sort_index()
+    idx = pd.DatetimeIndex(pd.to_datetime(bf.index))
+    bf = bf.copy()
+    bf.index = idx
+    entry_ts = pd.Timestamp(entry_date)
+    exit_ts = pd.Timestamp(exit_date)
+    entry_pos = idx.searchsorted(entry_ts, side="left")
+    exit_pos = idx.searchsorted(exit_ts, side="right") - 1
+    if entry_pos >= len(idx) or exit_pos < 0 or exit_pos >= len(idx):
+        return None
+    if exit_pos < entry_pos:
+        return None
+    entry_px = float(bf.iloc[entry_pos]["close"])
+    exit_px = float(bf.iloc[exit_pos]["close"])
+    if entry_px <= 0 or exit_px <= 0:
+        return None
+    return float(exit_px / entry_px - 1.0)
+
+
+def generate_event_trades_for_symbol(
+    symbol: str,
+    frame: pd.DataFrame,
+    entry_rules: EntryRules,
+    *,
+    horizons: list[int],
+    transaction_cost_bps: float = 5.0,
+    backtest_start: date | None = None,
+    backtest_end: date | None = None,
+    benchmark_frame: pd.DataFrame | None = None,
+    allow_overlapping: bool = True,
+) -> list[TradeRecord]:
+    """
+    Cross-sectional event study: every qualifying signal becomes an event.
+
+    Unlike portfolio mode, overlapping events on the same symbol are allowed
+    when allow_overlapping=True (default for sample expansion).
+    """
+    if frame is None or frame.empty:
+        return []
+    enriched = enrich_ohlcv(frame).sort_index()
+    dates = [_as_date(d) for d in enriched.index]
+    trades: list[TradeRecord] = []
+    cost_frac = transaction_cost_bps / 10_000.0
+    side = entry_rules.side
+    n = len(enriched)
+    last_signal_i = -10**9
+
+    for i in range(n - 1):
+        d = dates[i]
+        if backtest_start is not None and d < backtest_start:
+            continue
+        if backtest_end is not None and d > backtest_end:
+            break
+        row = enriched.iloc[i]
+        if not evaluate_rules(row, entry_rules.conditions, entry_rules.logic):
+            continue
+        if not allow_overlapping and i <= last_signal_i:
+            continue
+
+        entry_idx = i + 1
+        if entry_idx >= n:
+            break
+        if backtest_end is not None and dates[entry_idx] > backtest_end:
+            break
+
+        for horizon in horizons:
+            fwd = _forward_return(
+                enriched, dates, entry_idx, horizon, side, cost_frac
+            )
+            if fwd is None:
+                continue
+            entry_d, exit_d, entry_px, exit_px, net = fwd
+            if backtest_end is not None and exit_d > backtest_end:
+                continue
+            bench = benchmark_return_over_window(benchmark_frame, entry_d, exit_d)
+            excess = (net - bench) if bench is not None else None
+            if net > 1e-12:
+                outcome = "WIN"
+            elif net < -1e-12:
+                outcome = "LOSS"
+            else:
+                outcome = "FLAT"
+            trades.append(
+                TradeRecord(
+                    symbol=symbol.upper(),
+                    entry_date=entry_d,
+                    exit_date=exit_d,
+                    side=side,
+                    entry_price=entry_px,
+                    exit_price=exit_px,
+                    return_pct=net,
+                    cost_bps=transaction_cost_bps * 2.0,
+                    signal_date=d,
+                    horizon_days=horizon,
+                    signal_inputs=_signal_inputs(row),
+                    benchmark_return_pct=bench,
+                    excess_return_pct=excess,
+                    outcome=outcome,  # type: ignore[arg-type]
+                )
+            )
+        last_signal_i = i
+    return trades
+
+
+def bootstrap_mean_ci(
+    values: list[float],
+    *,
+    n_boot: int = 1000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> tuple[float | None, float | None]:
+    """Deterministic bootstrap percentile CI for the mean."""
+    if len(values) < 2:
+        return None, None
+    rng = np.random.default_rng(seed)
+    arr = np.asarray(values, dtype=float)
+    means = []
+    n = len(arr)
+    for _ in range(n_boot):
+        sample = rng.choice(arr, size=n, replace=True)
+        means.append(float(np.mean(sample)))
+    low = float(np.percentile(means, 100 * (alpha / 2)))
+    high = float(np.percentile(means, 100 * (1 - alpha / 2)))
+    return low, high
+
+
+def aggregate_event_metrics(
+    trades: list[TradeRecord],
+    *,
+    equity_curve_metrics: PerformanceMetrics | None = None,
+) -> PerformanceMetrics:
+    """
+    Aggregate event-level results.
+
+    Distinguishes:
+    - portfolio excess_return (from equity curve vs continuous BH) when provided
+    - event_mean_excess_return (event-matched SPY windows)
+    """
+    base = equity_curve_metrics or PerformanceMetrics(
+        total_return=0.0,
+        cagr=0.0,
+        sharpe=0.0,
+        sortino=0.0,
+        max_drawdown=0.0,
+        win_rate=0.0,
+        n_trades=len(trades),
+        average_trade_return=0.0,
+        volatility=0.0,
+        benchmark_return=0.0,
+        excess_return=0.0,
+    )
+
+    rets = [t.return_pct for t in trades]
+    excesses = [
+        float(t.excess_return_pct)
+        for t in trades
+        if t.excess_return_pct is not None and np.isfinite(t.excess_return_pct)
+    ]
+    assets = {t.symbol.upper() for t in trades}
+    n = len(trades)
+    wins = sum(1 for r in rets if r > 0)
+    win_rate = (wins / n) if n else 0.0
+    mean_ret = float(np.mean(rets)) if rets else 0.0
+    median_ret = float(np.median(rets)) if rets else 0.0
+    std_ret = float(np.std(rets, ddof=0)) if len(rets) > 1 else 0.0
+    mean_ex = float(np.mean(excesses)) if excesses else None
+    median_ex = float(np.median(excesses)) if excesses else None
+    ci_low, ci_high = bootstrap_mean_ci(excesses) if excesses else (None, None)
+
+    event_sharpe = 0.0
+    if excesses and len(excesses) > 1:
+        ex_std = float(np.std(excesses, ddof=0))
+        if ex_std > 1e-12:
+            event_sharpe = float(np.mean(excesses) / ex_std)
+
+    return base.model_copy(
+        update={
+            "n_trades": n,
+            "win_rate": win_rate,
+            "average_trade_return": mean_ret,
+            "sharpe": event_sharpe if equity_curve_metrics is None else base.sharpe,
+            "event_count": n,
+            "unique_assets": len(assets),
+            "event_mean_return": mean_ret,
+            "event_median_return": median_ret,
+            "event_mean_excess_return": mean_ex,
+            "event_median_excess_return": median_ex,
+            "event_return_std": std_ret,
+            "event_excess_ci_low": ci_low,
+            "event_excess_ci_high": ci_high,
+        }
+    )
+
+
+def attach_event_matched_excess(
+    trades: list[TradeRecord],
+    benchmark_frame: pd.DataFrame | None,
+) -> list[TradeRecord]:
+    """Enrich existing portfolio trades with event-matched benchmark excess."""
+    enriched: list[TradeRecord] = []
+    for t in trades:
+        if t.benchmark_return_pct is not None and t.excess_return_pct is not None:
+            enriched.append(t)
+            continue
+        bench = benchmark_return_over_window(benchmark_frame, t.entry_date, t.exit_date)
+        excess = (t.return_pct - bench) if bench is not None else None
+        outcome = t.outcome
+        if outcome is None:
+            if t.return_pct > 1e-12:
+                outcome = "WIN"
+            elif t.return_pct < -1e-12:
+                outcome = "LOSS"
+            else:
+                outcome = "FLAT"
+        enriched.append(
+            t.model_copy(
+                update={
+                    "benchmark_return_pct": bench,
+                    "excess_return_pct": excess,
+                    "outcome": outcome,
+                    "horizon_days": t.horizon_days
+                    or max((t.exit_date - t.entry_date).days, 1),
+                    "signal_date": t.signal_date,
+                }
+            )
+        )
+    return enriched
+
+
+def run_event_study(
+    *,
+    asset_universe: list[str],
+    bars_by_symbol: dict[str, pd.DataFrame],
+    entry_rules: EntryRules,
+    exit_rules: ExitRules,
+    horizons: list[int] | None = None,
+    transaction_cost_bps: float = 5.0,
+    backtest_start: date | None = None,
+    backtest_end: date | None = None,
+    benchmark_frame: pd.DataFrame | None = None,
+) -> tuple[list[TradeRecord], PerformanceMetrics]:
+    """Run cross-sectional event study across symbols and horizons."""
+    hold = max(int(exit_rules.holding_period_days), 1)
+    hz = horizons or sorted({1, 3, 5, 10, hold})
+    all_trades: list[TradeRecord] = []
+    for symbol in asset_universe:
+        key = symbol.upper()
+        frame = bars_by_symbol.get(key)
+        if frame is None or frame.empty:
+            continue
+        f = frame.sort_index().copy()
+        if backtest_end is not None:
+            f = f[pd.to_datetime(f.index).date <= backtest_end]
+        all_trades.extend(
+            generate_event_trades_for_symbol(
+                key,
+                f,
+                entry_rules,
+                horizons=hz,
+                transaction_cost_bps=transaction_cost_bps,
+                backtest_start=backtest_start,
+                backtest_end=backtest_end,
+                benchmark_frame=benchmark_frame,
+            )
+        )
+    all_trades.sort(
+        key=lambda t: (t.signal_date or t.entry_date, t.symbol, t.horizon_days or 0)
+    )
+    metrics = aggregate_event_metrics(all_trades)
+    return all_trades, metrics

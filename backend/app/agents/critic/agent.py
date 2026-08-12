@@ -97,7 +97,7 @@ def apply_rule_checks(
         flags.append("INSUFFICIENT_EVIDENCE")
         weaknesses.append(
             f"Weak sample size: only {metrics.n_trades} trades "
-            f"(need ≥ {min_trades})."
+            f"(need at least {min_trades})."
         )
         next_steps.append(
             "Extend the backtest window or broaden the universe to gather more trades."

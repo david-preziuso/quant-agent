@@ -10,6 +10,7 @@ from app.schemas.domain import (
     EvaluationStatus,
     Hypothesis,
     HypothesisPipelineOutcome,
+    LearningKind,
     PerformanceMetrics,
     ResearchLearning,
     ResearchReport,
@@ -212,14 +213,127 @@ def synthesize_cross_experiment_patterns(
     return extras
 
 
+def synthesize_memory_learnings(
+    *,
+    hypotheses: list[Hypothesis],
+    hyp_outcomes: dict[str, str | None],
+    memory_meta_by_hid: dict[str, dict] | None = None,
+) -> list[ResearchLearning]:
+    """Research-memory activity learnings (even when no new backtest completed)."""
+    memory_meta_by_hid = memory_meta_by_hid or {}
+    memory_outcomes = {
+        HypothesisPipelineOutcome.SKIPPED_DUPLICATE.value,
+        HypothesisPipelineOutcome.FOLLOW_UP_CREATED.value,
+        HypothesisPipelineOutcome.DUPLICATE_REJECTED.value,
+    }
+    matched = [
+        h
+        for h in hypotheses
+        if hyp_outcomes.get(str(h.hypothesis_id)) in memory_outcomes
+    ]
+    if not matched:
+        return []
+
+    learnings: list[ResearchLearning] = []
+    n = len(matched)
+    n_gen = len(hypotheses)
+    follow_ups = sum(
+        1
+        for h in matched
+        if hyp_outcomes.get(str(h.hypothesis_id))
+        == HypothesisPipelineOutcome.FOLLOW_UP_CREATED.value
+    )
+    rejected = sum(
+        1
+        for h in matched
+        if hyp_outcomes.get(str(h.hypothesis_id))
+        == HypothesisPipelineOutcome.DUPLICATE_REJECTED.value
+    )
+    weak = 0
+    families: dict[str, int] = {}
+    for h in matched:
+        meta = memory_meta_by_hid.get(str(h.hypothesis_id)) or {}
+        n_trades = meta.get("previous_n_trades")
+        if n_trades is not None and int(n_trades) < 10:
+            weak += 1
+        fam = h.hypothesis_type.value.replace("_", " ").lower()
+        families[fam] = families.get(fam, 0) + 1
+
+    learnings.append(
+        ResearchLearning(
+            symbol=None,
+            hypothesis_title="Research Memory overlap",
+            classification=None,
+            statement=strip_identifiers(
+                f"{n}/{n_gen} generated hypotheses overlapped substantially with "
+                "previous research in Research Memory."
+                + (
+                    f" {follow_ups} follow-up experiment(s) were proposed to progress "
+                    "unresolved evidence."
+                    if follow_ups
+                    else ""
+                )
+                + (
+                    f" {rejected} near-duplicate(s) were rejected because prior "
+                    "REJECTED evidence already covered effectively identical tests."
+                    if rejected
+                    else ""
+                )
+            ),
+            grounded_metrics={
+                "memory_matches": float(n),
+                "hypotheses_generated": float(n_gen),
+                "follow_ups_created": float(follow_ups),
+                "duplicate_rejected": float(rejected),
+            },
+            learning_kind=LearningKind.RESEARCH_MEMORY,
+        )
+    )
+    if families:
+        top_fam, top_n = max(families.items(), key=lambda kv: kv[1])
+        if top_n >= 2:
+            learnings.append(
+                ResearchLearning(
+                    symbol=None,
+                    hypothesis_title="Hypothesis family concentration",
+                    classification=None,
+                    statement=strip_identifiers(
+                        f"{top_fam.title()} hypotheses are highly represented in "
+                        f"Research Memory matches this run ({top_n}/{n}). Future "
+                        "hypothesis generation should prioritize less-explored "
+                        "anomaly families when possible."
+                    ),
+                    grounded_metrics={"family_matches": float(top_n)},
+                    learning_kind=LearningKind.RESEARCH_MEMORY,
+                )
+            )
+    if weak:
+        learnings.append(
+            ResearchLearning(
+                symbol=None,
+                hypothesis_title="Inconclusive prior evidence",
+                classification=EvaluationStatus.INSUFFICIENT_EVIDENCE,
+                statement=strip_identifiers(
+                    f"Previous evidence remains inconclusive because {weak} matched "
+                    "prior experiment(s) contain too few qualifying events. "
+                    "Cross-sectional expansion was preferred over retesting a single symbol."
+                ),
+                grounded_metrics={"weak_sample_matches": float(weak)},
+                learning_kind=LearningKind.RESEARCH_MEMORY,
+            )
+        )
+    return learnings
+
+
 def synthesize_learnings(
     *,
     hypotheses: list[Hypothesis],
     reports_by_hid: dict[str, ResearchReport],
     hyp_outcomes: dict[str, str | None],
     metrics_by_hid: dict[str, PerformanceMetrics | None] | None = None,
+    memory_meta_by_hid: dict[str, dict] | None = None,
 ) -> list[ResearchLearning]:
-    """Build learnings only from hypotheses that completed empirical evaluation."""
+    """Build empirical + research-memory learnings from run state."""
     metrics_by_hid = metrics_by_hid or {}
     learnings: list[ResearchLearning] = []
     for h in hypotheses:
@@ -230,6 +344,8 @@ def synthesize_learnings(
         # Duplicates / invalid / planning failures are not empirical learnings
         if outcome in {
             HypothesisPipelineOutcome.SKIPPED_DUPLICATE.value,
+            HypothesisPipelineOutcome.FOLLOW_UP_CREATED.value,
+            HypothesisPipelineOutcome.DUPLICATE_REJECTED.value,
             HypothesisPipelineOutcome.INVALID_HYPOTHESIS.value,
             HypothesisPipelineOutcome.RESEARCH_PLANNING_FAILED.value,
             HypothesisPipelineOutcome.INSUFFICIENT_DATA.value,
@@ -252,6 +368,13 @@ def synthesize_learnings(
             )
         )
     learnings.extend(synthesize_cross_experiment_patterns(learnings))
+    learnings.extend(
+        synthesize_memory_learnings(
+            hypotheses=hypotheses,
+            hyp_outcomes=hyp_outcomes,
+            memory_meta_by_hid=memory_meta_by_hid,
+        )
+    )
     return learnings
 
 
@@ -261,9 +384,9 @@ def duplicate_note(duplicate_count: int) -> str | None:
     noun = "hypothesis" if duplicate_count == 1 else "hypotheses"
     verb = "was" if duplicate_count == 1 else "were"
     return (
-        f"{duplicate_count} proposed {noun} {verb} not retested because substantially "
-        "similar experiments already existed in Research Memory. The system reused "
-        "prior research rather than repeating the same experiments."
+        f"{duplicate_count} proposed {noun} {verb} matched prior Research Memory entries. "
+        "Where prior evidence was unresolved, follow-up experiments were proposed rather "
+        "than silently skipping research."
     )
 
 

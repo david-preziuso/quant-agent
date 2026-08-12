@@ -58,19 +58,21 @@ def build_recommendation_from_experiment(
 
     if status == EvaluationStatus.INSUFFICIENT_EVIDENCE:
         n = int(metrics.get("n_trades", 0))
-        title = f"Expand sample for {symbol} {hyp_type} hypothesis"
+        title = f"Cross-sectional expansion for {symbol} {hyp_type}"
         research_question = (
-            f"Does the {symbol} {hyp_type} rule produce evaluable trade counts when "
-            f"repeated across a broader large-cap universe or a longer lookback window?"
+            f"Across the current asset universe, how many qualifying events match the "
+            f"{hyp_type} filters from “{hypothesis.title}”, and what are event-matched "
+            "multi-horizon returns versus SPY?"
         )
         rationale = (
             f"The prior experiment on “{hypothesis.title}” yielded insufficient evidence"
-            + (f" ({n} trades)" if n or n == 0 else "")
-            + ". Expanding the event set is required before accepting or rejecting the idea."
+            + (f" ({n} trades/events)" if n or n == 0 else "")
+            + ". Expanding cross-sectionally is required before accepting or rejecting the idea."
         )
         proposed_change = (
-            "Broaden the asset universe and/or extend the backtest window; optionally "
-            "relax entry thresholds slightly to increase qualifying historical events."
+            "Expand across the full configured asset universe; collect all qualifying "
+            "historical events; test 1-, 3-, 5-, and 10-day forward returns with "
+            "event-matched SPY excess returns. Track observation counts and uncertainty."
         )
     elif status == EvaluationStatus.REJECTED:
         alt = _opposite_behavior(hypothesis)
@@ -207,19 +209,24 @@ async def generate_and_persist_recommendations(
     *,
     research_run_id: UUID,
     items: list[RecommendedResearch],
+    append: bool = False,
 ) -> list[RecommendedResearch]:
     """
     Persist recommendations for a run.
 
-    Idempotent for a completed run: if rows already exist, return them and do not
-    duplicate. Never auto-queues or executes follow-ups (status stays PROPOSED).
+    By default idempotent: if rows already exist, return them.
+    Pass append=True (memory follow-ups) to add without blocking later experiment recs.
+    Never auto-queues or executes follow-ups (status stays PROPOSED).
     """
     existing = await load_recommendations(session, research_run_id)
-    if existing:
+    if existing and not append:
         return existing
 
-    persisted: list[RecommendedResearch] = []
+    existing_titles = {r.title for r in existing}
+    persisted: list[RecommendedResearch] = list(existing) if append else []
     for item in items:
+        if append and item.title in existing_titles:
+            continue
         # Enforce PROPOSED — never auto-execute
         item.status = RecommendationStatus.PROPOSED
         row = ResearchRecommendation(
@@ -242,5 +249,6 @@ async def generate_and_persist_recommendations(
         )
         session.add(row)
         persisted.append(item)
+        existing_titles.add(item.title)
     await session.flush()
     return persisted

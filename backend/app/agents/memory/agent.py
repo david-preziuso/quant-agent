@@ -1,4 +1,4 @@
-"""Research Memory Agent — embedding similarity gate for duplicate hypotheses."""
+"""Research Memory Agent — embedding similarity gate with follow-up decisions."""
 
 from __future__ import annotations
 
@@ -23,6 +23,10 @@ from app.logging_config import get_logger
 from app.schemas.agents import MemoryDecision, SimilarityQuery
 from app.schemas.domain import Hypothesis, MemoryAction
 from app.services.llm import llm_available
+from app.services.memory_followup import (
+    PriorExperimentEvidence,
+    decide_near_duplicate_action,
+)
 
 logger = get_logger(__name__)
 
@@ -88,49 +92,101 @@ def embed_text(text: str, *, force_fallback: bool = False) -> tuple[list[float],
     return bag_of_words_embedding(text), FALLBACK_MODEL
 
 
-async def _lookup_previous_classification(
+async def _lookup_prior_evidence(
     session: AsyncSession,
     similar_hypothesis_id: UUID,
-) -> dict:
-    """Pull evaluation/report metadata for a similar prior hypothesis."""
-    out: dict = {
-        "previous_classification": None,
-        "previous_validation_score": None,
-        "previous_report_id": None,
-        "previous_run_date": None,
-    }
+) -> PriorExperimentEvidence:
+    """Pull evaluation/report/backtest metadata for a similar prior hypothesis."""
     hyp = await session.get(HypothesisRecord, similar_hypothesis_id)
-    if hyp is None:
-        return out
+    title = hyp.title if hyp else "prior experiment"
+    payload = (hyp.payload or {}) if hyp else {}
+    generation = int(getattr(hyp, "research_generation", 0) or 0) if hyp else 0
+    universe = list(payload.get("asset_universe") or [])
+    hyp_type = payload.get("hypothesis_type")
+    holding = payload.get("holding_period")
 
-    ev = (
-        await session.execute(
-            select(EvaluationRecord).where(EvaluationRecord.hypothesis_id == similar_hypothesis_id)
-        )
-    ).scalar_one_or_none()
-    if ev is not None:
-        out["previous_classification"] = ev.status
-        out["previous_validation_score"] = ev.validation_score
-    else:
-        out["previous_classification"] = hyp.pipeline_outcome or hyp.status
+    classification = None
+    validation_score = None
+    risk_flags: list[str] = []
+    weaknesses: list[str] = []
+    metrics: dict[str, float] = {}
+    n_trades = 0
+    report_id = None
+    run_date = None
 
-    report = (
-        await session.execute(
-            select(ReportRecord).where(ReportRecord.hypothesis_id == similar_hypothesis_id)
-        )
-    ).scalar_one_or_none()
-    if report is not None:
-        out["previous_report_id"] = report.id
+    if hyp is not None:
+        classification = hyp.pipeline_outcome or hyp.status
+        ev = (
+            await session.execute(
+                select(EvaluationRecord).where(
+                    EvaluationRecord.hypothesis_id == similar_hypothesis_id
+                )
+            )
+        ).scalar_one_or_none()
+        if ev is not None:
+            classification = ev.status
+            validation_score = ev.validation_score
+            ep = ev.payload or {}
+            risk_flags = list(ep.get("risk_flags") or [])
+            weaknesses = list(ep.get("weaknesses") or [])
 
-    run = await session.get(ResearchRun, hyp.research_run_id)
-    if run is not None and run.started_at is not None:
-        out["previous_run_date"] = run.started_at.date()
+        report = (
+            await session.execute(
+                select(ReportRecord).where(ReportRecord.hypothesis_id == similar_hypothesis_id)
+            )
+        ).scalar_one_or_none()
+        if report is not None:
+            report_id = report.id
+            rp = report.payload or {}
+            if not weaknesses:
+                weaknesses = list(rp.get("weaknesses") or [])
+            if not risk_flags:
+                risk_flags = list(rp.get("risk_flags") or [])
 
-    return out
+        # Prefer joined backtest if available via relationship load
+        from app.db.models import BacktestResultRecord
+
+        bt = (
+            await session.execute(
+                select(BacktestResultRecord).where(
+                    BacktestResultRecord.hypothesis_id == similar_hypothesis_id
+                )
+            )
+        ).scalar_one_or_none()
+        if bt is not None and bt.metrics:
+            for k, v in (bt.metrics or {}).items():
+                try:
+                    metrics[str(k)] = float(v)
+                except (TypeError, ValueError):
+                    continue
+            n_trades = int(metrics.get("n_trades") or len(bt.trades or []))
+
+        run = await session.get(ResearchRun, hyp.research_run_id)
+        if run is not None and run.started_at is not None:
+            run_date = run.started_at.date()
+
+    evidence = PriorExperimentEvidence(
+        hypothesis_id=similar_hypothesis_id,
+        title=title,
+        classification=classification,
+        validation_score=validation_score,
+        n_trades=n_trades,
+        metrics=metrics,
+        risk_flags=risk_flags,
+        weaknesses=weaknesses,
+        research_generation=generation,
+        asset_universe=universe,
+        hypothesis_type=str(hyp_type) if hyp_type else None,
+        holding_period=int(holding) if holding is not None else None,
+    )
+    # Stash report/run date on object for callers via attributes
+    evidence._report_id = report_id  # type: ignore[attr-defined]
+    evidence._run_date = run_date  # type: ignore[attr-defined]
+    return evidence
 
 
 class ResearchMemoryAgent:
-    """Compare new hypotheses to historical embeddings; skip near-duplicates."""
+    """Compare new hypotheses to historical embeddings; reason + follow up on near-dupes."""
 
     async def run(
         self,
@@ -172,23 +228,55 @@ class ResearchMemoryAgent:
                 best_hyp_id = emb_row.hypothesis_id
                 best_run_id = hyp_row.research_run_id
 
-        prior: dict = {}
         if best_sim >= SKIP_THRESHOLD and best_hyp_id is not None:
-            prior = await _lookup_previous_classification(session, best_hyp_id)
+            prior = await _lookup_prior_evidence(session, best_hyp_id)
+            follow = decide_near_duplicate_action(
+                candidate=hypothesis,
+                prior=prior,
+                similarity=float(best_sim),
+            )
+            report_id = getattr(prior, "_report_id", None)
+            run_date = getattr(prior, "_run_date", None)
+            lineage = {
+                "generated_hypothesis_id": str(hypothesis.hypothesis_id),
+                "matched_prior_hypothesis_id": str(prior.hypothesis_id),
+                "similarity_score": float(best_sim),
+                "prior_conclusion": prior.classification,
+                "action_taken": follow.action.value,
+                "follow_up_kind": follow.follow_up_kind,
+                "disposition": follow.disposition,
+                "unresolved_reason": follow.unresolved_reason,
+            }
             decision = MemoryDecision(
                 hypothesis_id=hypothesis.hypothesis_id,
-                action=MemoryAction.SKIP,
+                action=follow.action,
                 similar_hypothesis_ids=similar_hyp_ids or [best_hyp_id],
                 similar_run_ids=similar_run_ids or ([best_run_id] if best_run_id else []),
-                reason=(
-                    f"Near-duplicate of {best_hyp_id} (similarity={best_sim:.3f} ≥ {SKIP_THRESHOLD})."
-                ),
+                reason=follow.reason,
                 similarity_score=float(best_sim),
-                previous_classification=prior.get("previous_classification"),
-                previous_validation_score=prior.get("previous_validation_score"),
-                previous_report_id=prior.get("previous_report_id"),
-                previous_run_date=prior.get("previous_run_date"),
+                previous_classification=prior.classification,
+                previous_validation_score=prior.validation_score,
+                previous_report_id=report_id,
+                previous_run_date=run_date,
+                previous_hypothesis_id=prior.hypothesis_id,
+                previous_title=prior.title,
+                previous_n_trades=prior.n_trades,
+                previous_metrics=dict(prior.metrics),
+                previous_risk_flags=list(prior.risk_flags),
+                previous_weaknesses=list(prior.weaknesses),
+                follow_up_kind=follow.follow_up_kind,
+                follow_up_title=follow.title,
+                follow_up_research_question=follow.research_question,
+                follow_up_proposed_change=follow.proposed_change,
+                follow_up_rationale=follow.rationale,
+                unresolved_reason=follow.unresolved_reason,
+                disposition=follow.disposition,
+                lineage=lineage,
             )
+            # Backward-compat: treat DUPLICATE_REJECT similarly to legacy SKIP for storage
+            if follow.action == MemoryAction.DUPLICATE_REJECT:
+                # Keep SKIP alias in metadata for older consumers
+                pass
             await self._store_memory_metadata(session, hypothesis.hypothesis_id, decision)
         elif best_sim >= EXTEND_THRESHOLD and best_hyp_id is not None:
             decision = MemoryDecision(
@@ -201,6 +289,8 @@ class ResearchMemoryAgent:
                     "flagged to EXTEND / build on prior findings."
                 ),
                 similarity_score=float(best_sim),
+                previous_hypothesis_id=best_hyp_id,
+                disposition="PENDING",
             )
         else:
             decision = MemoryDecision(
@@ -212,9 +302,14 @@ class ResearchMemoryAgent:
                     f"No close historical match (best_similarity={max(best_sim, 0.0):.3f})."
                 ),
                 similarity_score=float(best_sim) if best_sim >= 0 else None,
+                disposition="PENDING",
             )
 
-        if persist_embedding and decision.action != MemoryAction.SKIP:
+        # Persist embedding for novel / extending / follow-up paths (not pure rejects)
+        if persist_embedding and decision.action not in {
+            MemoryAction.DUPLICATE_REJECT,
+            MemoryAction.SKIP,
+        }:
             await self._persist_embedding(session, hypothesis.hypothesis_id, vector, model)
 
         logger.info(
@@ -223,6 +318,7 @@ class ResearchMemoryAgent:
             action=decision.action.value,
             best_similarity=round(best_sim, 4) if best_sim >= 0 else None,
             model=model,
+            disposition=decision.disposition,
         )
         return decision
 
@@ -249,8 +345,25 @@ class ResearchMemoryAgent:
                 if isinstance(decision.previous_run_date, date)
                 else decision.previous_run_date
             ),
+            "previous_hypothesis_id": (
+                str(decision.previous_hypothesis_id)
+                if decision.previous_hypothesis_id
+                else None
+            ),
+            "previous_title": decision.previous_title,
+            "previous_n_trades": decision.previous_n_trades,
+            "previous_metrics": decision.previous_metrics,
+            "previous_risk_flags": decision.previous_risk_flags,
+            "previous_weaknesses": decision.previous_weaknesses,
             "action": decision.action.value,
             "reason": decision.reason,
+            "follow_up_kind": decision.follow_up_kind,
+            "follow_up_title": decision.follow_up_title,
+            "follow_up_research_question": decision.follow_up_research_question,
+            "follow_up_proposed_change": decision.follow_up_proposed_change,
+            "unresolved_reason": decision.unresolved_reason,
+            "disposition": decision.disposition,
+            "lineage": decision.lineage,
         }
         row.memory_metadata = meta
         payload = dict(row.payload or {})

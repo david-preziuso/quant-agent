@@ -78,11 +78,13 @@ def build_child_hypothesis_from_recommendation(
     *,
     recommendation: RecommendedResearch,
     parent: Hypothesis,
+    universe_symbols: list[str] | None = None,
 ) -> Hypothesis:
     """
     Build a generation+1 child hypothesis from a follow-up recommendation.
 
     Preserves root lineage. Does not bypass later consistency validation / memory.
+    Expands asset_universe when the recommendation asks for cross-sectional coverage.
     """
     text = f"{recommendation.research_question} {recommendation.proposed_change}".lower()
     if "momentum" in text and "mean reversion" not in text.split("momentum")[0][-20:]:
@@ -95,6 +97,21 @@ def build_child_hypothesis_from_recommendation(
     else:
         new_type = _flip_hypothesis_type(parent)
 
+    expand = any(
+        token in text
+        for token in (
+            "cross-sectional",
+            "across the",
+            "asset universe",
+            "full configured",
+            "expand",
+        )
+    )
+    if expand and universe_symbols:
+        asset_universe = list(dict.fromkeys([*(s.upper() for s in universe_symbols)]))
+    else:
+        asset_universe = list(parent.asset_universe)
+
     title = recommendation.title[:200]
     statement = recommendation.research_question[:1000]
     child = Hypothesis(
@@ -106,7 +123,7 @@ def build_child_hypothesis_from_recommendation(
             f"{recommendation.rationale}"
         )[:2000],
         hypothesis_type=new_type,
-        asset_universe=list(parent.asset_universe),
+        asset_universe=asset_universe or list(parent.asset_universe),
         signal_conditions=_flip_conditions(parent, new_type),
         expected_behavior=_expected_behavior(new_type, parent),
         holding_period=parent.holding_period,

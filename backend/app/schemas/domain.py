@@ -47,6 +47,8 @@ class HypothesisPipelineOutcome(StrEnum):
     GENERATED = "GENERATED"
     ADVANCED_TO_BACKTESTING = "ADVANCED_TO_BACKTESTING"
     SKIPPED_DUPLICATE = "SKIPPED_DUPLICATE"
+    FOLLOW_UP_CREATED = "FOLLOW_UP_CREATED"
+    DUPLICATE_REJECTED = "DUPLICATE_REJECTED"
     REJECTED_BEFORE_BACKTESTING = "REJECTED_BEFORE_BACKTESTING"
     RESEARCH_PLANNING_FAILED = "RESEARCH_PLANNING_FAILED"
     INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
@@ -56,6 +58,47 @@ class HypothesisPipelineOutcome(StrEnum):
     PROMISING = "PROMISING"
     NEEDS_MORE_RESEARCH = "NEEDS_MORE_RESEARCH"
     REJECTED = "REJECTED"
+
+
+class HypothesisDisposition(StrEnum):
+    """Terminal disposition for every generated hypothesis (traceability)."""
+
+    BACKTESTED = "BACKTESTED"
+    MEMORY_REUSED = "MEMORY_REUSED"
+    FOLLOW_UP_CREATED = "FOLLOW_UP_CREATED"
+    DUPLICATE_REJECTED = "DUPLICATE_REJECTED"
+    INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+    DEFERRED = "DEFERRED"
+    FAILED = "FAILED"
+    INVALID = "INVALID"
+    PENDING = "PENDING"
+
+
+class ExperimentMode(StrEnum):
+    PORTFOLIO = "PORTFOLIO"
+    EVENT_STUDY = "EVENT_STUDY"
+
+
+class ValidationStage(StrEnum):
+    DISCOVERY = "DISCOVERY"
+    IN_SAMPLE = "IN_SAMPLE"
+    OUT_OF_SAMPLE = "OUT_OF_SAMPLE"
+    ROBUSTNESS = "ROBUSTNESS"
+    FINAL = "FINAL"
+
+
+class LearningKind(StrEnum):
+    EMPIRICAL = "EMPIRICAL"
+    RESEARCH_MEMORY = "RESEARCH_MEMORY"
+
+
+class MemoryAction(StrEnum):
+    SKIP = "SKIP"
+    MODIFY = "MODIFY"
+    EXTEND = "EXTEND"
+    PROCEED = "PROCEED"
+    FOLLOW_UP = "FOLLOW_UP"
+    DUPLICATE_REJECT = "DUPLICATE_REJECT"
 
 
 class OpportunityPriority(StrEnum):
@@ -68,13 +111,6 @@ class HypothesisType(StrEnum):
     MOMENTUM = "MOMENTUM"
     MEAN_REVERSION = "MEAN_REVERSION"
     VOLUME_CONFIRMED_MOMENTUM = "VOLUME_CONFIRMED_MOMENTUM"
-
-
-class MemoryAction(StrEnum):
-    SKIP = "SKIP"
-    MODIFY = "MODIFY"
-    EXTEND = "EXTEND"
-    PROCEED = "PROCEED"
 
 
 class EvaluationStatus(StrEnum):
@@ -241,6 +277,8 @@ class ResearchOpportunity(BaseModel):
     supporting_metrics: dict[str, float] = Field(default_factory=dict)
     summary: str
     source_anomaly_types: list[AnomalyType] = Field(default_factory=list)
+    # Explainability: component contributions to research priority (not expected return).
+    score_components: dict[str, float] = Field(default_factory=dict)
 
 
 class Hypothesis(BaseModel):
@@ -282,6 +320,11 @@ class ResearchPlan(BaseModel):
     benchmark: str = "SPY"
     transaction_cost_bps: float = Field(default=5.0, ge=0)
     walk_forward: WalkForwardConfig = Field(default_factory=WalkForwardConfig)
+    experiment_mode: ExperimentMode = ExperimentMode.PORTFOLIO
+    validation_stage: ValidationStage = ValidationStage.DISCOVERY
+    # Chronological OOS split (inclusive discovery/in-sample ends at in_sample_end).
+    in_sample_end: date | None = None
+    out_of_sample_start: date | None = None
     evaluation_metrics: list[str] = Field(
         default_factory=lambda: [
             "total_return",
@@ -292,6 +335,7 @@ class ResearchPlan(BaseModel):
             "win_rate",
             "n_trades",
             "excess_return",
+            "event_mean_excess_return",
         ]
     )
 
@@ -306,8 +350,23 @@ class PerformanceMetrics(BaseModel):
     n_trades: int
     average_trade_return: float
     volatility: float
+    # Portfolio equity-curve buy-and-hold benchmark return (continuous holding).
     benchmark_return: float
+    # Portfolio total_return - benchmark_return (equity-curve comparison).
     excess_return: float
+    # Event-matched (signal holding-period) aggregates — distinct from portfolio excess.
+    event_count: int | None = None
+    unique_assets: int | None = None
+    event_mean_return: float | None = None
+    event_median_return: float | None = None
+    event_mean_excess_return: float | None = None
+    event_median_excess_return: float | None = None
+    event_return_std: float | None = None
+    event_excess_ci_low: float | None = None
+    event_excess_ci_high: float | None = None
+    # Optional chronological split metrics (same schema fields nested as dicts when present).
+    in_sample_metrics: dict[str, float] | None = None
+    out_of_sample_metrics: dict[str, float] | None = None
 
 
 class TradeRecord(BaseModel):
@@ -319,6 +378,13 @@ class TradeRecord(BaseModel):
     exit_price: float
     return_pct: float
     cost_bps: float
+    # Event-study / event-matched benchmark fields (optional; portfolio mode may omit).
+    signal_date: date | None = None
+    horizon_days: int | None = None
+    signal_inputs: dict[str, float] = Field(default_factory=dict)
+    benchmark_return_pct: float | None = None
+    excess_return_pct: float | None = None
+    outcome: Literal["WIN", "LOSS", "FLAT"] | None = None
 
 
 class EquityPoint(BaseModel):
@@ -393,6 +459,9 @@ class ResearchRunCounts(BaseModel):
     anomalies_detected: int = 0
     opportunities_identified: int = 0
     hypotheses_generated: int = 0
+    novel_hypotheses: int = 0
+    memory_matches: int = 0
+    followups_generated: int = 0
     hypotheses_advanced_to_backtesting: int = 0
     strategies_backtested: int = 0
     passed_validation: int = 0
@@ -400,8 +469,11 @@ class ResearchRunCounts(BaseModel):
     needs_more_research: int = 0
     rejected: int = 0
     duplicates_skipped: int = 0
+    duplicate_rejected: int = 0
+    follow_ups_created: int = 0
     insufficient_evidence: int = 0
     invalid_hypotheses: int = 0
+    dispositions: dict[str, int] = Field(default_factory=dict)
 
 
 class PipelineStageEvent(BaseModel):
@@ -532,6 +604,7 @@ class ResearchLearning(BaseModel):
     classification: EvaluationStatus | None = None
     statement: str
     grounded_metrics: dict[str, float] = Field(default_factory=dict)
+    learning_kind: LearningKind = LearningKind.EMPIRICAL
 
 
 class LearningLoopStep(BaseModel):

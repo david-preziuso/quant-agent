@@ -270,11 +270,25 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
     async def work() -> dict[str, Any]:
         from app.agents.memory import ResearchMemoryAgent
         from app.schemas.agents import SimilarityQuery
-        from app.schemas.domain import Hypothesis
+        from app.schemas.domain import (
+            EvaluationStatus,
+            Hypothesis,
+            OpportunityPriority,
+            RecommendedResearch,
+            RecommendationStatus,
+        )
+        from app.services.brief.recommendations import generate_and_persist_recommendations
 
         agent = ResearchMemoryAgent()
         decisions = []
         skipped = 0
+        follow_ups = 0
+        duplicate_rejected = 0
+        memory_matches = 0
+        novel = 0
+        pending_recs: list[RecommendedResearch] = []
+        seen_follow_up_keys: set[str] = set()
+
         for h_data in state.get("hypotheses") or []:
             hypothesis = Hypothesis.model_validate(h_data)
             decision = await agent.run(
@@ -282,23 +296,101 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
                 SimilarityQuery(hypothesis=hypothesis),
                 persist_embedding=True,
             )
-            if decision.action == MemoryAction.SKIP:
-                skipped += 1
+            action = decision.action
+
+            if action in {
+                MemoryAction.SKIP,
+                MemoryAction.FOLLOW_UP,
+                MemoryAction.DUPLICATE_REJECT,
+            }:
+                memory_matches += 1
+
+            if action == MemoryAction.FOLLOW_UP:
+                follow_ups += 1
                 await _set_hypothesis_outcome(
                     session,
                     hypothesis.hypothesis_id,
-                    HypothesisPipelineOutcome.SKIPPED_DUPLICATE,
+                    HypothesisPipelineOutcome.FOLLOW_UP_CREATED,
                     decision.reason,
                 )
+                # Dedupe identical follow-up fingerprints within the run
+                key = (
+                    f"{decision.follow_up_kind}|"
+                    f"{decision.previous_hypothesis_id}|"
+                    f"{hypothesis.hypothesis_type.value}"
+                )
+                if key not in seen_follow_up_keys and decision.follow_up_title:
+                    seen_follow_up_keys.add(key)
+                    cls = None
+                    if decision.previous_classification:
+                        try:
+                            cls = EvaluationStatus(decision.previous_classification)
+                        except ValueError:
+                            cls = None
+                    pending_recs.append(
+                        RecommendedResearch(
+                            research_run_id=run_id,
+                            source_hypothesis_id=hypothesis.hypothesis_id,
+                            source_opportunity_id=hypothesis.source_opportunity_id,
+                            title=decision.follow_up_title,
+                            research_question=decision.follow_up_research_question or "",
+                            rationale=decision.follow_up_rationale or decision.reason,
+                            proposed_change=decision.follow_up_proposed_change or "",
+                            priority=OpportunityPriority.HIGH,
+                            status=RecommendationStatus.PROPOSED,
+                            grounded_metrics={
+                                **(decision.previous_metrics or {}),
+                                "similarity_score": float(decision.similarity_score or 0),
+                                "prior_n_trades": float(decision.previous_n_trades or 0),
+                            },
+                            source_classification=cls,
+                        )
+                    )
+            elif action in {MemoryAction.SKIP, MemoryAction.DUPLICATE_REJECT}:
+                if action == MemoryAction.DUPLICATE_REJECT:
+                    duplicate_rejected += 1
+                    outcome = HypothesisPipelineOutcome.DUPLICATE_REJECTED
+                else:
+                    skipped += 1
+                    outcome = HypothesisPipelineOutcome.SKIPPED_DUPLICATE
+                await _set_hypothesis_outcome(
+                    session,
+                    hypothesis.hypothesis_id,
+                    outcome,
+                    decision.reason,
+                )
+            else:
+                novel += 1
+
             decisions.append(decision.model_dump(mode="json"))
+
+        if pending_recs:
+            await generate_and_persist_recommendations(
+                session,
+                research_run_id=run_id,
+                items=pending_recs,
+                append=True,
+            )
+
         return {
             "memory_decisions": decisions,
             "skipped": skipped,
+            "follow_ups": follow_ups,
+            "duplicate_rejected": duplicate_rejected,
+            "memory_matches": memory_matches,
+            "novel": novel,
             "output_summary": {
                 "decisions": len(decisions),
                 "duplicates_skipped": skipped,
+                "follow_ups_created": follow_ups,
+                "duplicate_rejected": duplicate_rejected,
+                "memory_matches": memory_matches,
+                "novel_hypotheses": novel,
             },
-            "decision": f"Memory: {skipped} duplicates skipped",
+            "decision": (
+                f"Memory: {follow_ups} follow-ups, {duplicate_rejected} rejected dupes, "
+                f"{skipped} legacy skips, {novel} novel"
+            ),
         }
 
     result = await _run_with_retries(
@@ -310,10 +402,30 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
     )
     counts = dict(state.get("counts") or {})
     counts["duplicates_skipped"] = result["skipped"]
+    counts["follow_ups_created"] = result.get("follow_ups", 0)
+    counts["followups_generated"] = result.get("follow_ups", 0)
+    counts["duplicate_rejected"] = result.get("duplicate_rejected", 0)
+    counts["memory_matches"] = result.get("memory_matches", 0)
+    counts["novel_hypotheses"] = result.get("novel", 0)
+    dispositions = dict(counts.get("dispositions") or {})
+    dispositions["FOLLOW_UP_CREATED"] = dispositions.get("FOLLOW_UP_CREATED", 0) + result.get(
+        "follow_ups", 0
+    )
+    dispositions["DUPLICATE_REJECTED"] = dispositions.get("DUPLICATE_REJECTED", 0) + result.get(
+        "duplicate_rejected", 0
+    )
+    dispositions["MEMORY_REUSED"] = dispositions.get("MEMORY_REUSED", 0) + result.get("skipped", 0)
+    counts["dispositions"] = dispositions
+
+    terminal_actions = {
+        MemoryAction.SKIP.value,
+        MemoryAction.FOLLOW_UP.value,
+        MemoryAction.DUPLICATE_REJECT.value,
+    }
     active = [
         d["hypothesis_id"]
         for d in result["memory_decisions"]
-        if d["action"] != MemoryAction.SKIP.value
+        if d["action"] not in terminal_actions
     ]
     return {
         "memory_decisions": result["memory_decisions"],

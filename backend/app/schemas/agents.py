@@ -89,6 +89,21 @@ class MemoryDecision(BaseModel):
     previous_validation_score: int | None = None
     previous_report_id: UUID | None = None
     previous_run_date: date | None = None
+    # Prior experiment evidence used for follow-up decisions
+    previous_hypothesis_id: UUID | None = None
+    previous_title: str | None = None
+    previous_n_trades: int | None = None
+    previous_metrics: dict[str, float] = Field(default_factory=dict)
+    previous_risk_flags: list[str] = Field(default_factory=list)
+    previous_weaknesses: list[str] = Field(default_factory=list)
+    follow_up_kind: str | None = None
+    follow_up_title: str | None = None
+    follow_up_research_question: str | None = None
+    follow_up_proposed_change: str | None = None
+    follow_up_rationale: str | None = None
+    unresolved_reason: str | None = None
+    disposition: str | None = None
+    lineage: dict[str, Any] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------

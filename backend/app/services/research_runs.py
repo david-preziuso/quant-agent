@@ -118,11 +118,26 @@ async def get_run_activities(session: AsyncSession, run_id: UUID) -> list[AgentA
 
 def run_to_summary(run: ResearchRun) -> ResearchRunSummary:
     counts_raw = run.counts or {}
+    counts_data: dict = {}
+    for name, field in ResearchRunCounts.model_fields.items():
+        if name in counts_raw:
+            counts_data[name] = counts_raw[name]
+        elif field.annotation is dict or (
+            getattr(field.annotation, "__origin__", None) is dict
+        ):
+            counts_data[name] = {}
+        else:
+            # Optional dict[str, int] etc.
+            ann = str(field.annotation)
+            if "dict" in ann.lower():
+                counts_data[name] = {}
+            else:
+                counts_data[name] = 0
     return ResearchRunSummary(
         research_run_id=run.id,
         trigger=ResearchTrigger(run.trigger),
         state=ResearchRunState(run.state),
-        counts=ResearchRunCounts(**{k: counts_raw.get(k, 0) for k in ResearchRunCounts.model_fields}),
+        counts=ResearchRunCounts(**counts_data),
         ranked_finding_ids=[UUID(x) if isinstance(x, str) else x for x in (run.ranked_finding_ids or [])],
         started_at=run.started_at,
         completed_at=run.completed_at,
