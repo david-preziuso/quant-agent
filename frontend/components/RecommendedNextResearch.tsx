@@ -45,8 +45,8 @@ export function RecommendedNextResearch({
           Recommended Next Research
         </h2>
         <p className="mt-1 max-w-2xl text-xs text-ink-500">
-          Follow-ups selected for a future research cycle when autonomously queued.
-          Manual queue/dismiss remains available. Same-run recursion is disabled.
+          Follow-ups proposed from this research cycle. Queue or dismiss manually,
+          or let autonomous execution pick them up when enabled.
         </p>
       </div>
       <ul className="space-y-5">

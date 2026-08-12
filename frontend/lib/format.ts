@@ -45,6 +45,10 @@ export function pipelineOutcomeLabel(outcome: HypothesisPipelineOutcome | string
       return "Insufficient Evidence";
     case "SKIPPED_DUPLICATE":
       return "Skipped Duplicate";
+    case "FOLLOW_UP_CREATED":
+      return "Follow-up Created";
+    case "DUPLICATE_REJECTED":
+      return "Duplicate Rejected";
     case "NEEDS_MORE_RESEARCH":
       return "Needs More Research";
     case "REJECTED_BEFORE_BACKTESTING":
@@ -112,6 +116,8 @@ export function pipelineOutcomeTone(
     case "GENERATED":
       return "active";
     case "SKIPPED_DUPLICATE":
+    case "FOLLOW_UP_CREATED":
+    case "DUPLICATE_REJECTED":
       return "neutral";
     default:
       return "neutral";

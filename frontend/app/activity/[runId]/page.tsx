@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { AgentTimeline } from "@/components/AgentTimeline";
+import { AgentActivityTimeline } from "@/components/run/AgentActivityTimeline";
 import { api, ApiError } from "@/lib/api";
 import { shortId } from "@/lib/format";
+import type { ResearchRunState } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -14,8 +15,11 @@ export default async function ActivityPage({ params }: PageProps) {
   const { runId } = await params;
 
   let data;
+  let runState: ResearchRunState = "COMPLETED";
   try {
     data = await api.getResearchRunActivity(runId);
+    const run = await api.getResearchRun(runId).catch(() => null);
+    if (run) runState = run.state;
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) notFound();
     throw e;
@@ -39,12 +43,12 @@ export default async function ActivityPage({ params }: PageProps) {
           Agent activity
         </h1>
         <p className="max-w-2xl text-sm text-ink-400">
-          Timeline of monitoring, hypothesis, planning, backtest, critic, and
-          reporting agents for this research cycle.
+          Curated timeline of research actions for this cycle — monitoring through
+          reporting. Raw JSON summaries are omitted for clarity.
         </p>
       </div>
 
-      <AgentTimeline activities={data.activities} />
+      <AgentActivityTimeline activities={data.activities} state={runState} />
     </div>
   );
 }

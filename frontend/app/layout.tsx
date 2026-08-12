@@ -32,7 +32,7 @@ export default function RootLayout({
     <html lang="en" className={`${plexSans.variable} ${plexMono.variable}`}>
       <body className="font-sans">
         <SiteHeader />
-        <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
+        <main className="mx-auto max-w-workspace px-4 py-8 sm:px-6 sm:py-10">
           {children}
         </main>
       </body>
