@@ -33,7 +33,15 @@ async def create_research_run(
     lookback = request.lookback_days or int(universe_cfg.get("lookback_days", 252))
     process_followups = request.process_followups
     if process_followups is None:
-        process_followups = request.trigger == ResearchTrigger.SCHEDULED
+        # MANUAL initiates a research run; it does not disable autonomous follow-up
+        # execution. Drain prior-queue intake whenever autonomous mode is on.
+        from app.config import get_settings
+
+        process_followups = (
+            True
+            if get_settings().autonomous_followups_enabled
+            else request.trigger == ResearchTrigger.SCHEDULED
+        )
 
     run = ResearchRun(
         trigger=request.trigger.value,

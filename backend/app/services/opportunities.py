@@ -12,13 +12,6 @@ from app.schemas.domain import (
     ResearchOpportunity,
 )
 
-# Multi-signal bonus: +8 points per extra anomaly beyond the first, capped.
-_MULTI_SIGNAL_BONUS = 8
-_MULTI_SIGNAL_CAP = 24
-_NOVELTY_DEFAULT = 15  # reserved budget for research novelty (when known)
-_NOVELTY_PENALTY_PER_HIT = 5
-_NOVELTY_PENALTY_CAP = 15
-
 _METRIC_LABELS: dict[str, tuple[str, str]] = {
     "return_1d": ("1-day return", "%"),
     "return_5d": ("5-day return", "%"),
@@ -49,6 +42,11 @@ _ANOMALY_COMPONENT_LABELS = {
     AnomalyType.UNUSUALLY_LOW_VOLUME: "volume anomaly",
     AnomalyType.ABNORMAL_VOLUME: "volume anomaly",
 }
+
+# Weighted contributions that sum to the final score (within rounding).
+_W_SEVERITY = 70.0
+_W_MULTI = 15.0
+_W_NOVELTY = 15.0
 
 
 def _format_highlight(key: str, value: float) -> str:
@@ -90,38 +88,35 @@ def _score_components(
     """
     Research Opportunity Score = research priority, not expected return.
 
-    Base score preserves legacy severity + multi-signal logic. Research novelty
-    reduces priority when the symbol/family has already been researched repeatedly.
+    Displayed components are weighted contributions that sum to the final score
+    (within integer rounding).
     """
     if not anomalies:
         return 0, {}
 
-    components: dict[str, float] = {}
     max_sev = max(a.severity for a in anomalies)
-    severity_pts = round(max_sev * 100)
     top = max(anomalies, key=lambda a: a.severity)
     primary_label = _ANOMALY_COMPONENT_LABELS.get(top.anomaly_type, "signal severity")
-    components[primary_label] = float(severity_pts)
 
-    multi = min(_MULTI_SIGNAL_CAP, _MULTI_SIGNAL_BONUS * max(0, len(anomalies) - 1))
-    if multi:
-        components["cross-sectional rarity"] = float(multi)
+    severity_contrib = round(max_sev * _W_SEVERITY, 2)
+    multi_frac = min(1.0, max(0, len(anomalies) - 1) / 3.0)
+    multi_contrib = round(multi_frac * _W_MULTI, 2)
+    novelty_frac = max(0.0, 1.0 - min(1.0, max(0, prior_research_hits) / 3.0))
+    novelty_contrib = round(novelty_frac * _W_NOVELTY, 2)
 
-    base = severity_pts + multi
-    penalty = min(_NOVELTY_PENALTY_CAP, _NOVELTY_PENALTY_PER_HIT * max(0, prior_research_hits))
-    novelty = float(_NOVELTY_DEFAULT - penalty)  # full when unexplored; lower when repeated
-    # Fold novelty as an adjustment so unexplored stays near legacy score,
-    # while repeated research is deprioritized.
-    if prior_research_hits > 0:
-        components["research novelty"] = float(-penalty)
-        score = max(0, min(100, base - penalty))
-    else:
-        components["research novelty"] = float(_NOVELTY_DEFAULT)
-        # Unexplored: keep legacy base (do not inflate); novelty shown as explanatory.
-        score = max(0, min(100, base))
-        # Re-scale display so components illustrate priority drivers without changing total
-        _ = novelty
+    components = {
+        primary_label: severity_contrib,
+        "cross-sectional rarity": multi_contrib,
+        "research novelty": novelty_contrib,
+    }
+    raw = severity_contrib + multi_contrib + novelty_contrib
+    score = max(0, min(100, int(round(raw))))
     return score, components
+
+
+def components_sum_to_score(components: dict[str, float], score: int, *, tol: float = 1.0) -> bool:
+    """Test helper: displayed contributions reconcile with the final score."""
+    return abs(sum(components.values()) - float(score)) <= tol
 
 
 def _opportunity_score(anomalies: list[MarketAnomaly], *, prior_research_hits: int = 0) -> int:
@@ -145,11 +140,13 @@ def _summary(symbol: str, types: list[AnomalyType], score: int, components: dict
         signals = f"{type_labels[0]} and {type_labels[1]}"
     else:
         signals = ", ".join(type_labels[:-1]) + f", and {type_labels[-1]}"
-    parts = [f"{k} {int(round(v))}" for k, v in components.items() if v]
+    parts = [f"{k} {v:.0f}" for k, v in components.items()]
     comps = "; ".join(parts) if parts else "severity"
+    total = sum(components.values())
     return (
         f"{symbol} shows combined signals ({signals}) with Research Opportunity Score "
-        f"{score}/100 (research priority — not expected return). Components: {comps}."
+        f"{score}/100 (research priority — not expected return). "
+        f"Weighted contributions (sum {total:.0f}): {comps}."
     )
 
 

@@ -40,6 +40,7 @@ DEDUCTIONS = {
     "POOR_SHARPE": 20,
     "HIGH_TURNOVER": 15,
     "NEGATIVE_EXCESS_RETURN": 20,
+    "CI_CROSSES_ZERO": 15,
 }
 
 
@@ -83,27 +84,50 @@ def apply_rule_checks(
     weaknesses: list[str] = []
     next_steps: list[str] = []
 
-    insufficient = metrics.n_trades == 0 or metrics.n_trades < min_trades
+    insufficient = metrics.n_trades == 0
+    # Uncertainty-aware sample assessment (no "need >= N = valid" claim).
+    ci_low = metrics.event_excess_ci_low
+    ci_high = metrics.event_excess_ci_high
+    event_n = metrics.event_count if metrics.event_count is not None else metrics.n_trades
+    soft_floor = min_trades  # configurable guardrail for obviously tiny samples
 
     if metrics.n_trades == 0:
         flags.append("ZERO_TRADES")
         flags.append("INSUFFICIENT_EVIDENCE")
         weaknesses.append("Zero trades — insufficient evidence to evaluate the hypothesis.")
         next_steps.append(
-            "Relax entry thresholds or extend the backtest window to generate trades."
+            "Relax entry thresholds or expand the universe to generate qualifying events."
         )
-    elif metrics.n_trades < min_trades:
+    elif event_n < soft_floor:
         flags.append("WEAK_SAMPLE_SIZE")
         flags.append("INSUFFICIENT_EVIDENCE")
         weaknesses.append(
-            f"Weak sample size: only {metrics.n_trades} trades "
-            f"(need at least {min_trades})."
+            f"Only {event_n} qualifying events were observed, producing high uncertainty "
+            "around the estimated effect."
         )
+        if ci_low is not None and ci_high is not None:
+            weaknesses.append(
+                f"95% CI for mean event excess: [{ci_low:.2%}, {ci_high:.2%}]."
+            )
         next_steps.append(
-            "Extend the backtest window or broaden the universe to gather more trades."
+            "Expand cross-sectionally across the asset universe and/or extend history "
+            "to reduce uncertainty; do not treat any fixed trade count as proof of validity."
         )
     else:
-        strengths.append(f"Adequate sample size ({metrics.n_trades} trades).")
+        strengths.append(f"Observed {event_n} qualifying events/trades.")
+        if ci_low is not None and ci_high is not None:
+            if ci_low <= 0 <= ci_high:
+                flags.append("CI_CROSSES_ZERO")
+                weaknesses.append(
+                    f"95% CI for mean event excess crosses zero "
+                    f"([{ci_low:.2%}, {ci_high:.2%}]) — effect is statistically inconclusive."
+                )
+            else:
+                strengths.append(
+                    f"95% CI for mean event excess: [{ci_low:.2%}, {ci_high:.2%}]."
+                )
+
+    insufficient = "INSUFFICIENT_EVIDENCE" in flags or "ZERO_TRADES" in flags
 
     # Empirical risk checks still recorded for context even when sample is weak,
     # but REJECTED is only assigned when evidence is sufficient (see status_from_score).
@@ -142,17 +166,24 @@ def apply_rule_checks(
     elif not insufficient:
         strengths.append(f"Turnover proxy acceptable (~{turnover:.0f} trades/year).")
 
-    if metrics.excess_return < 0:
+    if metrics.event_mean_excess_return is not None:
+        excess_for_flag = float(metrics.event_mean_excess_return)
+        excess_label = "mean event excess return"
+    else:
+        excess_for_flag = float(metrics.excess_return)
+        excess_label = "portfolio excess return vs buy-and-hold benchmark"
+
+    if excess_for_flag < 0:
         flags.append("NEGATIVE_EXCESS_RETURN")
         weaknesses.append(
-            f"Negative excess return vs benchmark ({metrics.excess_return:.1%})."
+            f"Negative {excess_label} ({excess_for_flag:.1%})."
         )
         if not insufficient:
             next_steps.append(
                 "Revisit the thesis or reject unless a clear regime subset improves results."
             )
     elif not insufficient:
-        strengths.append(f"Positive excess return ({metrics.excess_return:.1%}).")
+        strengths.append(f"Positive {excess_label} ({excess_for_flag:.1%}).")
 
     score = 100
     for flag in flags:
@@ -173,8 +204,9 @@ def status_from_score(
     risk_flags: list[str] | None = None,
     n_trades: int | None = None,
     min_backtest_trades: int | None = None,
+    metrics: PerformanceMetrics | None = None,
 ) -> EvaluationStatus:
-    """Map score → status; insufficient evidence short-circuits before REJECTED."""
+    """Map score → status using uncertainty-aware evidence rules."""
     flags = risk_flags or []
     if "INSUFFICIENT_EVIDENCE" in flags or "ZERO_TRADES" in flags:
         return EvaluationStatus.INSUFFICIENT_EVIDENCE
@@ -184,8 +216,24 @@ def status_from_score(
         if min_backtest_trades is not None
         else get_settings().min_backtest_trades
     )
-    if n_trades is not None and n_trades < min_trades:
+    event_n = None
+    if metrics is not None:
+        event_n = metrics.event_count if metrics.event_count is not None else metrics.n_trades
+    elif n_trades is not None:
+        event_n = n_trades
+    if event_n is not None and event_n < min_trades:
         return EvaluationStatus.INSUFFICIENT_EVIDENCE
+
+    # Adequate sample but inconclusive CI → needs more research, not rejection
+    if "CI_CROSSES_ZERO" in flags:
+        return EvaluationStatus.NEEDS_MORE_RESEARCH
+
+    # OOS weakening: if OOS mean excess is materially worse / negative while IS positive
+    if metrics and metrics.in_sample_metrics and metrics.out_of_sample_metrics:
+        is_ex = metrics.in_sample_metrics.get("event_mean_excess_return")
+        oos_ex = metrics.out_of_sample_metrics.get("event_mean_excess_return")
+        if is_ex is not None and oos_ex is not None and is_ex > 0 and oos_ex <= 0:
+            return EvaluationStatus.NEEDS_MORE_RESEARCH
 
     if score < 40:
         return EvaluationStatus.REJECTED
@@ -257,6 +305,7 @@ class EvaluationCriticAgent:
             score,
             risk_flags=flags,
             n_trades=request.result.metrics.n_trades,
+            metrics=request.result.metrics,
         )
         used_llm = False
 

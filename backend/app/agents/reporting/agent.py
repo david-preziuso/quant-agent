@@ -159,10 +159,8 @@ def _normalize_report(report: ResearchReport, request: ReportRequest) -> Researc
             "recommended_next_steps": report.recommended_next_steps
             if report.recommended_next_steps is not None
             else fallback.recommended_next_steps,
-            "validation_score": report.validation_score
-            if report.validation_score is not None
-            else fallback.validation_score,
-            "metrics": report.metrics or fallback.metrics,
+            "validation_score": fallback.validation_score,
+            "metrics": fallback.metrics,
             "plan_snapshot": report.plan_snapshot or fallback.plan_snapshot,
         }
     )

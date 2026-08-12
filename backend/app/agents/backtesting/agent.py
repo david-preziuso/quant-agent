@@ -70,6 +70,21 @@ class BacktestingAgent:
             or len(working_plan.asset_universe) >= 5
         )
 
+        # For event studies, attach chronological IS/OOS windows even in DISCOVERY
+        # so metrics can be reported separately without changing execution window.
+        if use_event_study and working_plan.in_sample_end is None:
+            from app.services.oos_validation import chronological_split
+
+            in_end, oos_start = chronological_split(
+                working_plan.backtest_start, working_plan.backtest_end
+            )
+            working_plan = working_plan.model_copy(
+                update={
+                    "in_sample_end": in_end,
+                    "out_of_sample_start": oos_start,
+                }
+            )
+
         if use_event_study:
             bt_start = working_plan.backtest_start
             if (
@@ -83,6 +98,7 @@ class BacktestingAgent:
                 bars_by_symbol=asset_bars,
                 entry_rules=working_plan.entry_rules,
                 exit_rules=working_plan.exit_rules,
+                horizons=list(working_plan.horizons) or None,
                 transaction_cost_bps=working_plan.transaction_cost_bps,
                 backtest_start=bt_start,
                 backtest_end=working_plan.backtest_end,
@@ -124,24 +140,28 @@ class BacktestingAgent:
             ]
             is_m = aggregate_event_metrics(is_trades)
             oos_m = aggregate_event_metrics(oos_trades)
+
+            def _period_dict(m) -> dict[str, float]:
+                out: dict[str, float] = {
+                    "n_trades": float(m.n_trades),
+                    "event_count": float(m.event_count or m.n_trades),
+                    "event_mean_excess_return": float(m.event_mean_excess_return or 0.0),
+                    "event_median_excess_return": float(
+                        m.event_median_excess_return or 0.0
+                    ),
+                    "win_rate": float(m.win_rate),
+                    "average_trade_return": float(m.average_trade_return),
+                }
+                if m.event_excess_ci_low is not None:
+                    out["event_excess_ci_low"] = float(m.event_excess_ci_low)
+                if m.event_excess_ci_high is not None:
+                    out["event_excess_ci_high"] = float(m.event_excess_ci_high)
+                return out
+
             metrics = metrics.model_copy(
                 update={
-                    "in_sample_metrics": {
-                        "n_trades": float(is_m.n_trades),
-                        "event_mean_excess_return": float(
-                            is_m.event_mean_excess_return or 0.0
-                        ),
-                        "win_rate": float(is_m.win_rate),
-                        "average_trade_return": float(is_m.average_trade_return),
-                    },
-                    "out_of_sample_metrics": {
-                        "n_trades": float(oos_m.n_trades),
-                        "event_mean_excess_return": float(
-                            oos_m.event_mean_excess_return or 0.0
-                        ),
-                        "win_rate": float(oos_m.win_rate),
-                        "average_trade_return": float(oos_m.average_trade_return),
-                    },
+                    "in_sample_metrics": _period_dict(is_m),
+                    "out_of_sample_metrics": _period_dict(oos_m),
                 }
             )
 

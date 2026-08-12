@@ -85,12 +85,16 @@ def _clip(text: str | None, limit: int) -> str:
 
 
 def _pick_featured(experiments: list[ExperimentSection]) -> ExperimentSection | None:
-    """Prefer a fresh backtest; otherwise a memory-reused / follow-up lineage experiment."""
+    """Prefer a newly completed follow-up backtest; else memory-reused lineage."""
     with_curve = [e for e in experiments if len(e.equity_curve) >= 2]
+    fresh_followups = [
+        e
+        for e in with_curve
+        if e.reached_backtest and (e.research_type or "").upper() == "FOLLOW_UP"
+    ]
     fresh = [e for e in with_curve if e.reached_backtest]
-    pool = fresh or with_curve
+    pool = fresh_followups or fresh or with_curve
     if not pool:
-        # Prefer memory follow-up lineage even without a curve
         memoryish = [
             e
             for e in experiments
@@ -108,8 +112,8 @@ def _pick_featured(experiments: list[ExperimentSection]) -> ExperimentSection | 
         score = e.validation_score if e.validation_score is not None else -1
         excess = abs(e.metrics.excess_return) if e.metrics else 0.0
         mem_penalty = 1 if e.equity_from_memory or e.skipped_duplicate else 0
-        has_follow = 0 if (e.memory_follow_up_title or e.followup_title) else 1
-        return (mem_penalty, has_follow, _CLASS_RANK.get(cls, 9), -score, -excess)
+        follow_bonus = 0 if (e.research_type or "").upper() == "FOLLOW_UP" and e.reached_backtest else 1
+        return (follow_bonus, mem_penalty, _CLASS_RANK.get(cls, 9), -score, -excess)
 
     return sorted(pool, key=key)[0]
 
@@ -267,18 +271,19 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
     )
     pdf.metric_row(
         [
+            ("Executed", str(getattr(c, "followups_executed", 0))),
             ("Backtested", str(c.strategies_backtested)),
             ("Promising", str(c.promising)),
             ("Needs more", str(c.needs_more_research)),
             ("Insufficient", str(c.insufficient_evidence)),
             ("Rejected", str(c.rejected)),
-            ("Dup reject", str(getattr(c, "duplicate_rejected", 0))),
         ]
     )
     if c.duplicates_skipped or getattr(c, "follow_ups_created", 0):
         pdf.muted(
             f"Research Memory: {c.duplicates_skipped} legacy skips, "
-            f"{getattr(c, 'follow_ups_created', 0)} follow-ups created, "
+            f"{getattr(c, 'follow_ups_created', 0)} follow-ups generated, "
+            f"{getattr(c, 'followups_executed', 0)} executed this run, "
             f"{getattr(c, 'duplicate_rejected', 0)} duplicate rejects."
         )
 
@@ -349,10 +354,20 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
             follow_title = featured.memory_follow_up_title or featured.followup_title
             follow_status = featured.memory_follow_up_status or featured.followup_status
             if follow_title:
+                status_u = str(follow_status or "PROPOSED").upper()
+                if status_u == "QUEUED":
+                    status_label = "QUEUED"
+                elif status_u == "RUNNING":
+                    status_label = "RUNNING"
+                elif status_u == "COMPLETED":
+                    status_label = "COMPLETED"
+                elif status_u in {"PROPOSED", "PROPOSED / NOT QUEUED"}:
+                    status_label = "PROPOSED (awaiting execution)"
+                else:
+                    status_label = status_u
                 pdf.body(
                     _clip(
-                        f"Action this run: proposed follow-up “{follow_title}” "
-                        f"({follow_status or 'PROPOSED'} / NOT QUEUED unless autonomous queue enabled).",
+                        f"Action this run: follow-up “{follow_title}” — status {status_label}.",
                         200,
                     ),
                     size=8,
@@ -379,10 +394,16 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
                 pdf.body(_clip(featured.hypothesis_statement, 180), size=8, leading=3.8)
 
         if featured.score_components:
+            total = sum(featured.score_components.values())
             comps = "; ".join(
-                f"{k} {int(round(v))}" for k, v in featured.score_components.items()
+                f"{k} {v:.0f}" for k, v in featured.score_components.items()
             )
-            pdf.muted(f"Opportunity score drivers: {comps}")
+            score = featured.opportunity_score
+            pdf.muted(
+                f"Opportunity score drivers (sum {total:.0f}"
+                + (f" → {score}/100" if score is not None else "")
+                + f"): {comps}"
+            )
 
         m = featured.metrics
         if m:
@@ -398,9 +419,67 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
                     ),
                     ("Sharpe", _num(m.sharpe)),
                     ("Max DD", _pct(m.max_drawdown)),
-                    ("Trades", str(m.n_trades)),
+                    ("Events", str(m.event_count or m.n_trades)),
                 ]
             )
+            is_m = m.in_sample_metrics or {}
+            oos_m = m.out_of_sample_metrics or {}
+            if is_m or oos_m:
+                pdf.muted("Chronological validation (parameters frozen before OOS):")
+                if is_m:
+                    pdf.metric_row(
+                        [
+                            ("IN-SAMPLE n", str(int(is_m.get("event_count", is_m.get("n_trades", 0))))),
+                            (
+                                "IS mean excess",
+                                _pct(is_m.get("event_mean_excess_return")),
+                            ),
+                            (
+                                "IS median excess",
+                                _pct(is_m.get("event_median_excess_return")),
+                            ),
+                            ("IS win rate", _pct(is_m.get("win_rate"))),
+                            (
+                                "IS 95% CI lo",
+                                _pct(is_m.get("event_excess_ci_low"))
+                                if is_m.get("event_excess_ci_low") is not None
+                                else "-",
+                            ),
+                            (
+                                "IS 95% CI hi",
+                                _pct(is_m.get("event_excess_ci_high"))
+                                if is_m.get("event_excess_ci_high") is not None
+                                else "-",
+                            ),
+                        ]
+                    )
+                if oos_m:
+                    pdf.metric_row(
+                        [
+                            ("OOS n", str(int(oos_m.get("event_count", oos_m.get("n_trades", 0))))),
+                            (
+                                "OOS mean excess",
+                                _pct(oos_m.get("event_mean_excess_return")),
+                            ),
+                            (
+                                "OOS median excess",
+                                _pct(oos_m.get("event_median_excess_return")),
+                            ),
+                            ("OOS win rate", _pct(oos_m.get("win_rate"))),
+                            (
+                                "OOS 95% CI lo",
+                                _pct(oos_m.get("event_excess_ci_low"))
+                                if oos_m.get("event_excess_ci_low") is not None
+                                else "-",
+                            ),
+                            (
+                                "OOS 95% CI hi",
+                                _pct(oos_m.get("event_excess_ci_high"))
+                                if oos_m.get("event_excess_ci_high") is not None
+                                else "-",
+                            ),
+                        ]
+                    )
         else:
             pdf.muted("Metrics unavailable.")
 
@@ -433,7 +512,13 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
 
     # Next research
     pdf.section("Recommended Next")
-    recs = data.recommendations[:2]
+    all_recs = data.recommendations
+    recs = all_recs[:2]
+    generated = int(getattr(data.counts, "followups_generated", 0) or len(all_recs))
+    if generated > len(recs) and recs:
+        pdf.muted(
+            f"{generated} follow-ups generated · {len(recs)} highest-priority follow-ups shown below"
+        )
     if not recs:
         if data.what_happens_next and data.what_happens_next.summary:
             pdf.body(_clip(data.what_happens_next.summary, 220), size=8.5)
@@ -442,22 +527,31 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
     else:
         for rec in recs:
             status = rec.status.value if hasattr(rec.status, "value") else str(rec.status)
-            queue_label = (
-                "QUEUED"
-                if status == "QUEUED"
-                else "PROPOSED / NOT QUEUED"
-            )
+            queue_label = status.upper()
             pdf.bullet(
                 f"[{queue_label}] {rec.title} [{rec.priority.value}] — "
                 + _clip(rec.research_question or rec.rationale, 140)
             )
-        if data.what_happens_next and data.what_happens_next.queued_count == 0:
-            pdf.muted(
-                "Follow-ups above are proposed from experiment/memory state; "
-                "they are not queued unless autonomous follow-up execution is enabled."
-            )
-        if len(data.recommendations) > 2:
-            pdf.muted(f"+{len(data.recommendations) - 2} more follow-ups on the dashboard")
+            spec = getattr(rec, "experiment_spec", None) or {}
+            if spec.get("prior_title") or spec.get("prior_symbol"):
+                pdf.muted(
+                    "Lineage: current "
+                    + str(spec.get("current_symbol") or "?")
+                    + " → matched prior "
+                    + str(spec.get("prior_title") or spec.get("prior_symbol") or "?")
+                    + (
+                        f" (sim {spec['similarity_score']:.2f})"
+                        if isinstance(spec.get("similarity_score"), (int, float))
+                        else ""
+                    )
+                    + (
+                        f" · prior {spec.get('prior_classification')}"
+                        if spec.get("prior_classification")
+                        else ""
+                    )
+                )
+        if len(all_recs) > 2:
+            pdf.muted(f"+{len(all_recs) - 2} more follow-ups on the dashboard")
 
     # Tiny disclaimer
     pdf.ln(2)

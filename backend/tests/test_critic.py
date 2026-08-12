@@ -144,7 +144,10 @@ def test_rules_weak_sample_and_poor_sharpe():
     assert "WEAK_SAMPLE_SIZE" in flags
     assert "INSUFFICIENT_EVIDENCE" in flags
     assert "POOR_SHARPE" in flags
-    assert any("sample" in w.lower() for w in weaknesses)
+    assert any(
+        "uncertainty" in w.lower() or "qualifying events" in w.lower() for w in weaknesses
+    )
+    assert not any("need >=" in w.lower() or "need at least" in w.lower() for w in weaknesses)
     assert next_steps
     assert (
         status_from_score(score, risk_flags=flags, n_trades=5, min_backtest_trades=20)

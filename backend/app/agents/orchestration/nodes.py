@@ -210,12 +210,16 @@ async def hypothesis_node(state: GraphState, session: AsyncSession) -> GraphStat
             for o in (state.get("opportunities") or [])
         ]
         agent = HypothesisGenerationAgent()
+        from app.services.family_saturation import compute_family_saturation
+
+        family_saturation = await compute_family_saturation(session)
         batch = await agent.run(
             session,
             HypothesisRequest(
                 anomalies=anomalies,
                 opportunities=opportunities,
                 max_hypotheses=int(state["max_hypotheses"]),
+                family_saturation=family_saturation,
             ),
             research_run_id=run_id,
             persist=True,
@@ -269,6 +273,7 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
 
     async def work() -> dict[str, Any]:
         from app.agents.memory import ResearchMemoryAgent
+        from app.config import get_settings
         from app.schemas.agents import SimilarityQuery
         from app.schemas.domain import (
             EvaluationStatus,
@@ -278,6 +283,11 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
             RecommendationStatus,
         )
         from app.services.brief.recommendations import generate_and_persist_recommendations
+        from app.services.followup.same_run import (
+            build_experiment_spec,
+            materialize_same_run_followups,
+        )
+        from app.services.universe import get_universe_symbols
 
         agent = ResearchMemoryAgent()
         decisions = []
@@ -288,9 +298,12 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
         novel = 0
         pending_recs: list[RecommendedResearch] = []
         seen_follow_up_keys: set[str] = set()
+        hyp_objs: list[Hypothesis] = []
+        universe = get_universe_symbols()
 
         for h_data in state.get("hypotheses") or []:
             hypothesis = Hypothesis.model_validate(h_data)
+            hyp_objs.append(hypothesis)
             decision = await agent.run(
                 session,
                 SimilarityQuery(hypothesis=hypothesis),
@@ -313,7 +326,6 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
                     HypothesisPipelineOutcome.FOLLOW_UP_CREATED,
                     decision.reason,
                 )
-                # Dedupe identical follow-up fingerprints within the run
                 key = (
                     f"{decision.follow_up_kind}|"
                     f"{decision.previous_hypothesis_id}|"
@@ -327,6 +339,51 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
                             cls = EvaluationStatus(decision.previous_classification)
                         except ValueError:
                             cls = None
+                    expand = decision.follow_up_kind in {
+                        "EXPAND_CROSS_SECTION",
+                        "EVENT_MATCHED_BENCHMARK",
+                    } or "cross-sectional" in (decision.follow_up_proposed_change or "").lower()
+                    multi = decision.follow_up_kind in {
+                        "EXPAND_CROSS_SECTION",
+                        "PARAMETER_SENSITIVITY",
+                    } or "1-" in (decision.follow_up_proposed_change or "")
+                    prior_sym = None
+                    if decision.previous_metrics is not None:
+                        # Prefer prior asset from memory metadata lineage
+                        pass
+                    # prior universe may be in decision lineage
+                    prior_title = decision.previous_title
+                    if decision.lineage and decision.lineage.get("matched_prior_hypothesis_id"):
+                        pass
+                    # Infer prior symbol from previous_title like "… — AMD" / "- JNJ"
+                    if prior_title:
+                        for token in reversed(prior_title.replace("—", "-").split("-")):
+                            t = token.strip()
+                            if t.isupper() and 1 <= len(t) <= 5:
+                                prior_sym = t
+                                break
+                    spec = build_experiment_spec(
+                        follow_up_kind=decision.follow_up_kind,
+                        parent=hypothesis,
+                        expand_universe=expand or decision.follow_up_kind == "EXPAND_CROSS_SECTION",
+                        multi_horizon=multi or expand,
+                        validation_stage=(
+                            "OUT_OF_SAMPLE"
+                            if decision.follow_up_kind == "ROBUSTNESS_OOS"
+                            else "DISCOVERY"
+                        ),
+                        universe_symbols=universe,
+                        prior_hypothesis_id=(
+                            str(decision.previous_hypothesis_id)
+                            if decision.previous_hypothesis_id
+                            else None
+                        ),
+                        prior_title=prior_title,
+                        prior_symbol=prior_sym,
+                        prior_classification=decision.previous_classification,
+                        similarity=decision.similarity_score,
+                        unresolved_reason=decision.unresolved_reason,
+                    )
                     pending_recs.append(
                         RecommendedResearch(
                             research_run_id=run_id,
@@ -344,6 +401,7 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
                                 "prior_n_trades": float(decision.previous_n_trades or 0),
                             },
                             source_classification=cls,
+                            experiment_spec=spec,
                         )
                     )
             elif action in {MemoryAction.SKIP, MemoryAction.DUPLICATE_REJECT}:
@@ -372,6 +430,22 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
                 append=True,
             )
 
+        child_hyps: list[dict[str, Any]] = []
+        same_run_started = 0
+        same_run_failed = 0
+        same_run_queue_ids: list[str] = []
+        settings = get_settings()
+        if pending_recs and settings.autonomous_followups_enabled:
+            materialized = await materialize_same_run_followups(
+                session,
+                research_run_id=run_id,
+                parent_hypotheses=hyp_objs,
+            )
+            child_hyps = list(materialized.get("child_hypotheses") or [])
+            same_run_started = int(materialized.get("started") or 0)
+            same_run_failed = int(materialized.get("failed") or 0)
+            same_run_queue_ids = list(materialized.get("queue_ids") or [])
+
         return {
             "memory_decisions": decisions,
             "skipped": skipped,
@@ -379,6 +453,10 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
             "duplicate_rejected": duplicate_rejected,
             "memory_matches": memory_matches,
             "novel": novel,
+            "child_hypotheses": child_hyps,
+            "same_run_started": same_run_started,
+            "same_run_failed": same_run_failed,
+            "same_run_queue_ids": same_run_queue_ids,
             "output_summary": {
                 "decisions": len(decisions),
                 "duplicates_skipped": skipped,
@@ -386,10 +464,12 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
                 "duplicate_rejected": duplicate_rejected,
                 "memory_matches": memory_matches,
                 "novel_hypotheses": novel,
+                "same_run_followups_started": same_run_started,
+                "same_run_followups_failed": same_run_failed,
             },
             "decision": (
-                f"Memory: {follow_ups} follow-ups, {duplicate_rejected} rejected dupes, "
-                f"{skipped} legacy skips, {novel} novel"
+                f"Memory: {follow_ups} follow-ups, {same_run_started} same-run executions, "
+                f"{duplicate_rejected} rejected dupes, {skipped} legacy skips, {novel} novel"
             ),
         }
 
@@ -407,6 +487,7 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
     counts["duplicate_rejected"] = result.get("duplicate_rejected", 0)
     counts["memory_matches"] = result.get("memory_matches", 0)
     counts["novel_hypotheses"] = result.get("novel", 0)
+    counts["followups_executed"] = result.get("same_run_started", 0)
     dispositions = dict(counts.get("dispositions") or {})
     dispositions["FOLLOW_UP_CREATED"] = dispositions.get("FOLLOW_UP_CREATED", 0) + result.get(
         "follow_ups", 0
@@ -415,6 +496,7 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
         "duplicate_rejected", 0
     )
     dispositions["MEMORY_REUSED"] = dispositions.get("MEMORY_REUSED", 0) + result.get("skipped", 0)
+    dispositions["FOLLOW_UP_EXECUTING"] = result.get("same_run_started", 0)
     counts["dispositions"] = dispositions
 
     terminal_actions = {
@@ -422,15 +504,30 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
         MemoryAction.FOLLOW_UP.value,
         MemoryAction.DUPLICATE_REJECT.value,
     }
+    # Novel / EXTEND / PROCEED remain active
     active = [
         d["hypothesis_id"]
         for d in result["memory_decisions"]
         if d["action"] not in terminal_actions
     ]
+    # Same-run child follow-ups enter the validation→backtest path
+    child_hyps = list(result.get("child_hypotheses") or [])
+    for ch in child_hyps:
+        hid = ch.get("hypothesis_id")
+        if hid and str(hid) not in {str(x) for x in active}:
+            active.append(hid)
+
+    merged_hyps = list(state.get("hypotheses") or []) + child_hyps
+    followup_queue_ids = list(state.get("followup_queue_ids") or [])
+    for qid in result.get("same_run_queue_ids") or []:
+        if qid not in followup_queue_ids:
+            followup_queue_ids.append(qid)
     return {
         "memory_decisions": result["memory_decisions"],
+        "hypotheses": merged_hyps,
         "active_hypothesis_ids": active,
         "counts": counts,
+        "followup_queue_ids": followup_queue_ids,
     }
 
 
@@ -481,9 +578,20 @@ async def validation_node(state: GraphState, session: AsyncSession) -> GraphStat
                 sym = linked_anomalies[0].symbol
                 opp = next((o for o in opportunities if o.symbol == sym), None)
 
-            ok, failures = validate_hypothesis_consistency(
-                h, opportunity=opp, anomalies=linked_anomalies or None
+            # Follow-up children may lack a linked opportunity; validate signals only.
+            is_followup = bool(
+                h.parent_hypothesis_id
+                or int(h.research_generation or 0) > 0
             )
+            ok, failures = validate_hypothesis_consistency(
+                h,
+                opportunity=None if is_followup else opp,
+                anomalies=None if is_followup else (linked_anomalies or None),
+            )
+            if is_followup and not h.signal_conditions:
+                ok, failures = False, ["Follow-up missing signal conditions"]
+            elif is_followup and h.signal_conditions:
+                ok, failures = True, []
             if ok:
                 still_active.append(hid)
                 continue
@@ -639,7 +747,10 @@ async def planning_node(state: GraphState, session: AsyncSession) -> GraphState:
             try:
                 plan = await agent.run(
                     session,
-                    PlanningRequest(hypothesis=hypothesis),
+                    PlanningRequest(
+                        hypothesis=hypothesis,
+                        experiment_spec=dict(h.get("experiment_spec") or {}),
+                    ),
                     research_run_id=run_id,
                     persist=True,
                 )
@@ -823,6 +934,29 @@ async def critic_node(state: GraphState, session: AsyncSession) -> GraphState:
                 outcome,
                 reason,
             )
+            # Write completed follow-ups back into Research Memory embeddings
+            research_type = str(h_data.get("research_type") or "").upper()
+            if research_type == "FOLLOW_UP" or int(h_data.get("research_generation") or 0) > 0:
+                from app.agents.memory.agent import ResearchMemoryAgent, embed_text
+
+                hyp_obj = Hypothesis.model_validate(h_data)
+                text = hyp_obj.hypothesis_statement or hyp_obj.title
+                vector, model = embed_text(text)
+                mem = ResearchMemoryAgent()
+                await mem._persist_embedding(
+                    session, hyp_obj.hypothesis_id, vector, model
+                )
+                row = await session.get(HypothesisRecord, result.hypothesis_id)
+                if row is not None:
+                    payload = dict(row.payload or {})
+                    payload["last_evaluation_status"] = evaluation.status.value
+                    payload["last_validation_score"] = evaluation.validation_score
+                    payload["last_metrics"] = result.metrics.model_dump(mode="json")
+                    payload["research_lineage"] = h_data.get("lineage") or payload.get(
+                        "research_lineage"
+                    )
+                    row.payload = payload
+                    await session.flush()
             evaluations.append(evaluation.model_dump(mode="json"))
         return {
             "evaluations": evaluations,

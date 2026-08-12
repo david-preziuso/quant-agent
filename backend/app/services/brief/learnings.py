@@ -53,6 +53,44 @@ def _metrics_from_report(report: ResearchReport) -> dict[str, float]:
         "n_trades": float(m.n_trades),
         "win_rate": float(m.win_rate),
         "cagr": float(m.cagr),
+        **(
+            {"event_count": float(m.event_count)}
+            if m.event_count is not None
+            else {}
+        ),
+        **(
+            {"event_mean_excess_return": float(m.event_mean_excess_return)}
+            if m.event_mean_excess_return is not None
+            else {}
+        ),
+        **(
+            {"event_excess_ci_low": float(m.event_excess_ci_low)}
+            if m.event_excess_ci_low is not None
+            else {}
+        ),
+        **(
+            {"event_excess_ci_high": float(m.event_excess_ci_high)}
+            if m.event_excess_ci_high is not None
+            else {}
+        ),
+        **(
+            {
+                "is_event_mean_excess_return": float(
+                    (m.in_sample_metrics or {}).get("event_mean_excess_return")
+                )
+            }
+            if (m.in_sample_metrics or {}).get("event_mean_excess_return") is not None
+            else {}
+        ),
+        **(
+            {
+                "oos_event_mean_excess_return": float(
+                    (m.out_of_sample_metrics or {}).get("event_mean_excess_return")
+                )
+            }
+            if (m.out_of_sample_metrics or {}).get("event_mean_excess_return") is not None
+            else {}
+        ),
     }
 
 
@@ -135,22 +173,50 @@ def _learning_for_experiment(
             "or reject the hypothesis under the tested rules."
         )
     elif status == EvaluationStatus.NEEDS_MORE_RESEARCH:
-        sharpe = grounded.get("sharpe")
-        statement = (
+        n_events = grounded.get("event_count", grounded.get("n_trades"))
+        mean_ex = grounded.get("event_mean_excess_return", grounded.get("excess_return"))
+        ci_lo = grounded.get("event_excess_ci_low")
+        ci_hi = grounded.get("event_excess_ci_high")
+        oos_ex = grounded.get("oos_event_mean_excess_return")
+        is_ex = grounded.get("is_event_mean_excess_return")
+        bits = [
             f"Results for {sym} (“{title}”) were inconclusive under the tested "
             f"{hyp_type} rules"
-            + (f" (Sharpe {sharpe:.2f})" if sharpe is not None else "")
-            + ". Historical evidence from this experiment suggests further "
-            "controlled research before drawing a firm conclusion."
-        )
+        ]
+        if n_events is not None and mean_ex is not None:
+            bits.append(
+                f"Across {int(n_events)} historical events, mean excess return was "
+                f"{mean_ex:.2%}"
+            )
+            if ci_lo is not None and ci_hi is not None:
+                bits[-1] += f" (95% CI [{ci_lo:.2%}, {ci_hi:.2%}])"
+            bits[-1] += "."
+        if (
+            is_ex is not None
+            and oos_ex is not None
+            and float(is_ex) > 0
+            and float(oos_ex) <= 0
+        ):
+            bits.append(
+                "The apparent in-sample mean-excess effect weakened materially "
+                "in the out-of-sample period."
+            )
+        else:
+            bits.append(
+                "Historical evidence from this experiment suggests further "
+                "controlled research before drawing a firm conclusion."
+            )
+        statement = " ".join(bits)
     elif status == EvaluationStatus.PROMISING:
         sharpe = grounded.get("sharpe")
-        excess = grounded.get("excess_return")
+        excess = grounded.get("event_mean_excess_return", grounded.get("excess_return"))
+        n_events = grounded.get("event_count", grounded.get("n_trades"))
         statement = (
             f"Under the tested conditions, the {hyp_type} hypothesis on {sym} "
             f"(“{title}”) produced promising empirical results"
+            + (f" across {int(n_events)} events" if n_events is not None else "")
             + (f" with Sharpe {sharpe:.2f}" if sharpe is not None else "")
-            + (f" and excess return {excess:.1%}" if excess is not None else "")
+            + (f" and mean excess return {excess:.1%}" if excess is not None else "")
             + ". These findings apply only to the specific rules and sample tested "
             "and still require walk-forward confirmation."
         )

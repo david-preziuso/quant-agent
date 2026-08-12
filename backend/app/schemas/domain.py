@@ -325,6 +325,8 @@ class ResearchPlan(BaseModel):
     # Chronological OOS split (inclusive discovery/in-sample ends at in_sample_end).
     in_sample_end: date | None = None
     out_of_sample_start: date | None = None
+    # Event-study forward horizons (trading days). Empty → holding_period only / defaults.
+    horizons: list[int] = Field(default_factory=list)
     evaluation_metrics: list[str] = Field(
         default_factory=lambda: [
             "total_return",
@@ -471,6 +473,7 @@ class ResearchRunCounts(BaseModel):
     duplicates_skipped: int = 0
     duplicate_rejected: int = 0
     follow_ups_created: int = 0
+    followups_executed: int = 0
     insufficient_evidence: int = 0
     invalid_hypotheses: int = 0
     dispositions: dict[str, int] = Field(default_factory=dict)
@@ -530,6 +533,8 @@ class RecommendedResearch(BaseModel):
     research_thread_id: UUID | None = None
     child_hypothesis_id: UUID | None = None
     deferred_reason: str | None = None
+    # Structured executable experiment design (not prose-only).
+    experiment_spec: dict[str, Any] = Field(default_factory=dict)
 
 
 class ResearchQueueItem(BaseModel):
