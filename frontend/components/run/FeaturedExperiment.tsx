@@ -58,6 +58,8 @@ function pickFeatured(
   hypothesisId: string | null;
   reportId: string | null;
   fromMemory: boolean;
+  evaluation: HypothesisArtifact["evaluation"];
+  lineageNote: string | null;
 } | null {
   const withBacktest = artifacts.filter(
     (a) => a.backtest_result && a.backtest_result.equity_curve.length >= 0,
@@ -76,6 +78,26 @@ function pickFeatured(
     ) ||
     withBacktest[0];
 
+  const lineageFrom = (a: HypothesisArtifact): string | null => {
+    const hyp = a.hypothesis as HypothesisArtifact["hypothesis"] & {
+      lineage?: Record<string, unknown>;
+      experiment_spec?: Record<string, unknown>;
+      memory_metadata?: Record<string, unknown>;
+    };
+    const lin = (hyp.lineage || hyp.experiment_spec || {}) as Record<string, unknown>;
+    const origin = typeof lin.origin_hypothesis_symbol === "string" ? lin.origin_hypothesis_symbol : null;
+    const matched = typeof lin.matched_prior_symbol === "string" ? lin.matched_prior_symbol : null;
+    const mode = typeof lin.experiment_mode === "string" ? lin.experiment_mode : null;
+    const univ = Array.isArray(lin.experiment_universe) ? lin.experiment_universe : null;
+    const bits: string[] = [];
+    if (origin) bits.push(`Origin ${origin}`);
+    if (matched && matched !== origin) bits.push(`Matched prior ${matched}`);
+    if (mode === "EVENT_STUDY" || (univ && univ.length >= 5)) {
+      bits.push(`Universe ${univ?.length ?? "cross-sectional"}`);
+    }
+    return bits.length ? bits.join(" · ") : null;
+  };
+
   if (fresh?.backtest_result) {
     return {
       title: fresh.hypothesis.title,
@@ -86,12 +108,15 @@ function pickFeatured(
       source: "Current Run",
       metrics: fresh.backtest_result.metrics,
       conclusion:
+        fresh.evaluation?.unresolved_question ||
         fresh.evaluation?.weaknesses?.[0] ||
         fresh.pipeline_reason ||
         null,
       hypothesisId: fresh.hypothesis.hypothesis_id,
       reportId: fresh.report_id || null,
       fromMemory: false,
+      evaluation: fresh.evaluation,
+      lineageNote: lineageFrom(fresh),
     };
   }
 
@@ -124,6 +149,8 @@ function pickFeatured(
       hypothesisId: memory.hypothesis.hypothesis_id,
       reportId: null,
       fromMemory: true,
+      evaluation: memory.evaluation,
+      lineageNote: lineageFrom(memory),
     };
   }
 
@@ -138,6 +165,8 @@ function pickFeatured(
       hypothesisId: r.hypothesis_id,
       reportId: r.report_id,
       fromMemory: false,
+      evaluation: null,
+      lineageNote: null,
     };
   }
 
@@ -214,18 +243,22 @@ export function FeaturedExperiment({
             ) : null}
           </div>
 
+          {featured.lineageNote ? (
+            <p className="text-[11px] text-ink-500">{featured.lineageNote}</p>
+          ) : null}
+
           {featured.metrics ? (
             <MetricGroup
               items={[
                 {
-                  label: "Events",
+                  label: "Raw events",
                   value: fmtNum(
                     featured.metrics.event_count ?? featured.metrics.n_trades,
                   ),
                 },
                 {
-                  label: "Assets",
-                  value: fmtNum(featured.metrics.unique_assets),
+                  label: "Independent",
+                  value: fmtNum(featured.metrics.independent_event_count),
                 },
                 {
                   label: "Mean event excess",
@@ -235,8 +268,8 @@ export function FeaturedExperiment({
                   ),
                 },
                 {
-                  label: "Win rate",
-                  value: fmtPct(featured.metrics.win_rate),
+                  label: "Portfolio excess",
+                  value: fmtPct(featured.metrics.excess_return),
                 },
               ]}
             />
@@ -248,8 +281,13 @@ export function FeaturedExperiment({
             </p>
           )}
 
-          {featured.metrics?.event_excess_ci_low != null &&
-          featured.metrics?.event_excess_ci_high != null ? (
+          {featured.metrics?.statistical_inference_available === false ? (
+            <p className="font-mono text-xs text-ink-400">
+              Statistical inference unavailable — confidence intervals suppressed;
+              descriptive metrics only.
+            </p>
+          ) : featured.metrics?.event_excess_ci_low != null &&
+            featured.metrics?.event_excess_ci_high != null ? (
             <p className="font-mono text-xs text-ink-400">
               95% CI{" "}
               {fmtPct(featured.metrics.event_excess_ci_low)} →{" "}
@@ -257,10 +295,56 @@ export function FeaturedExperiment({
             </p>
           ) : null}
 
+          {featured.metrics?.signal_vs_strategy_flag ? (
+            <p className="text-xs text-ink-400">
+              Signal vs strategy:{" "}
+              <span className="font-mono text-ink-200">
+                {featured.metrics.signal_vs_strategy_flag}
+              </span>
+            </p>
+          ) : null}
+
+          {featured.evaluation?.evidence_gates &&
+          featured.evaluation.evidence_gates.length > 0 ? (
+            <div className="border-t border-ink-800 pt-3">
+              <div className="text-[10px] uppercase tracking-[0.14em] text-ink-500">
+                Evidence gates
+              </div>
+              <ul className="mt-2 space-y-1.5">
+                {featured.evaluation.evidence_gates.map((g) => (
+                  <li
+                    key={g.name}
+                    className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono text-[11px]"
+                  >
+                    <span className="text-ink-300">{g.name}</span>
+                    <span
+                      className={
+                        g.state === "PASS"
+                          ? "text-emerald-400"
+                          : g.state === "FAIL"
+                            ? "text-red-300"
+                            : g.state === "PARTIAL"
+                              ? "text-amber-300"
+                              : "text-ink-500"
+                      }
+                    >
+                      {g.state}
+                    </span>
+                    {g.detail ? (
+                      <span className="text-ink-500">{g.detail}</span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
           {featured.conclusion ? (
             <div className="border-t border-ink-800 pt-3">
               <div className="text-[10px] uppercase tracking-[0.14em] text-ink-500">
-                Research conclusion
+                {featured.evaluation?.unresolved_question
+                  ? "Unresolved question"
+                  : "Research conclusion"}
               </div>
               <p className="mt-1 max-w-3xl text-sm leading-relaxed text-ink-300">
                 {featured.conclusion}
@@ -324,13 +408,29 @@ export function ExperimentList({ artifacts, state }: ExperimentListProps) {
             {m ? (
               <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-ink-500">
                 <span>
-                  Events {fmtNum(m.event_count ?? m.n_trades)}
+                  Raw {fmtNum(m.event_count ?? m.n_trades)}
+                  {m.independent_event_count != null
+                    ? ` / Indep ${fmtNum(m.independent_event_count)}`
+                    : ""}
                 </span>
                 <span>
                   Excess{" "}
                   {fmtPct(m.event_mean_excess_return ?? m.excess_return)}
                 </span>
                 <span>Sharpe {m.sharpe.toFixed(2)}</span>
+              </div>
+            ) : null}
+            {a.evaluation?.evidence_gates && a.evaluation.evidence_gates.length > 0 ? (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {a.evaluation.evidence_gates.slice(0, 6).map((g) => (
+                  <span
+                    key={g.name}
+                    className="rounded border border-ink-700 px-1.5 py-0.5 font-mono text-[10px] text-ink-400"
+                    title={g.detail || g.name}
+                  >
+                    {g.name.replace(/_/g, " ")} {g.state}
+                  </span>
+                ))}
               </div>
             ) : null}
           </li>

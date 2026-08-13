@@ -74,6 +74,13 @@ export interface ResearchRunCounts {
   followups_generated?: number;
   follow_ups_created?: number;
   followups_executed?: number;
+  followups_queued?: number;
+  experiments_completed?: number;
+  zero_event_experiments?: number;
+  failed_experiments?: number;
+  recommendations_generated?: number;
+  recommendations_deferred?: number;
+  recommendations_proposed?: number;
   hypotheses_advanced_to_backtesting: number;
   strategies_backtested: number;
   passed_validation: number;
@@ -123,8 +130,14 @@ export interface PerformanceMetrics {
   event_median_excess_return?: number | null;
   event_excess_ci_low?: number | null;
   event_excess_ci_high?: number | null;
+  independent_event_count?: number | null;
+  independent_event_mean_excess?: number | null;
+  statistical_inference_available?: boolean | null;
+  signal_vs_strategy_flag?: string | null;
   in_sample_metrics?: Record<string, number> | null;
   out_of_sample_metrics?: Record<string, number> | null;
+  final_holdout_metrics?: Record<string, number> | null;
+  net_excess_return_5bps?: number | null;
 }
 
 export interface EquityPoint {
@@ -177,6 +190,15 @@ export interface EvaluationResult {
   weaknesses: string[];
   risk_flags: string[];
   recommended_next_steps: string[];
+  evidence_gates?: Array<{
+    name: string;
+    state: "PASS" | "PARTIAL" | "FAIL" | "NOT_TESTED";
+    detail?: string;
+    metrics?: Record<string, number>;
+  }>;
+  classification_why?: string | null;
+  unresolved_question?: string | null;
+  evidence_gate_target?: string | null;
 }
 
 export interface ResearchReport {
@@ -355,10 +377,16 @@ export interface AutonomousResearchSummary {
   new_opportunities: number;
   new_hypotheses: number;
   new_experiments_completed: number;
+  followups_created?: number;
+  followups_queued?: number;
+  followups_executed?: number;
   followups_considered: number;
   followups_completed: number;
   followups_deferred: number;
   followups_failed: number;
+  recommendations_generated?: number;
+  recommendations_deferred?: number;
+  recommendations_proposed?: number;
   summary: string;
 }
 
