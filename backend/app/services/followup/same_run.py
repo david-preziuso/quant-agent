@@ -313,9 +313,13 @@ async def materialize_same_run_followups(
                     research_generation=child.research_generation,
                 )
             )
-            await queue_svc.mark_running(session, row, executing_research_run_id=research_run_id)
+            await queue_svc.mark_running(
+                session,
+                row,
+                executing_run_id=research_run_id,
+                child_hypothesis_id=child.hypothesis_id,
+            )
             rec.status = RecommendationStatus.QUEUED.value
-            rec.child_hypothesis_id = child.hypothesis_id
             # Persist experiment_spec on recommendation for lineage
             payload = dict(rec.payload or {})
             payload["experiment_spec"] = spec
