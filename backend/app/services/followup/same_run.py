@@ -32,7 +32,7 @@ async def _existing_fingerprints(
     *,
     research_run_id: UUID,
 ) -> set[str]:
-    """Collect structural fingerprints already present for this run or pending globally."""
+    """Fingerprints that already have real execution progress (not merely proposed)."""
     found: set[str] = set()
     rows = (
         await session.execute(
@@ -48,21 +48,23 @@ async def _existing_fingerprints(
         fp = spec.get("experiment_fingerprint") if isinstance(spec, dict) else None
         if fp:
             found.add(str(fp))
-    # Also scan recommendations with pending/queued execution status
+    # Only block on recommendations that already spawned a child or are actively executing.
     recs = (
-        await session.execute(select(ResearchRecommendation.payload))
-    ).scalars().all()
-    for payload in recs:
+        await session.execute(
+            select(ResearchRecommendation.payload, ResearchRecommendation.child_hypothesis_id)
+        )
+    ).all()
+    for payload, child_id in recs:
         if not isinstance(payload, dict):
             continue
         spec = payload.get("experiment_spec") or {}
         if not isinstance(spec, dict):
             continue
         fp = spec.get("experiment_fingerprint")
+        if not fp:
+            continue
         status = str(payload.get("execution_status") or "").upper()
-        if fp and status in {"", "PROPOSED", "QUEUED", "RUNNING", "PENDING"}:
-            found.add(str(fp))
-        elif fp and not status:
+        if child_id is not None or status in {"RUNNING", "COMPLETED"}:
             found.add(str(fp))
     return found
 
@@ -309,7 +311,6 @@ async def materialize_same_run_followups(
                     parent_hypothesis_id=child.parent_hypothesis_id,
                     root_hypothesis_id=child.root_hypothesis_id,
                     research_generation=child.research_generation,
-                    research_question=child.research_question,
                 )
             )
             await queue_svc.mark_running(session, row, executing_research_run_id=research_run_id)
