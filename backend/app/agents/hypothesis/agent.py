@@ -242,12 +242,51 @@ class HypothesisGenerationAgent:
         persist: bool = True,
         force_fallback: bool = False,
     ) -> HypothesisBatch:
-        opportunities = sorted(
-            request.opportunities,
-            key=lambda o: o.opportunity_score,
-            reverse=True,
-        )
         anomalies = sorted(request.anomalies, key=lambda a: a.severity, reverse=True)
+
+        # Soft novelty re-rank when opportunity scores are near-ties.
+        opportunities = list(request.opportunities)
+        sat = request.family_saturation or {}
+        if opportunities and sat:
+            from app.services.family_saturation import novelty_adjusted_score
+
+            def _opp_family(opp: ResearchOpportunity) -> str:
+                # Mirror deterministic fallback mapping for ranking purposes only.
+                probe = _fallback_from_opportunity(opp)
+                return probe.hypothesis_type.value
+
+            peer_scores = [o.opportunity_score for o in opportunities]
+            opportunities = sorted(
+                opportunities,
+                key=lambda o: (
+                    -novelty_adjusted_score(
+                        o.opportunity_score,
+                        _opp_family(o),
+                        sat,
+                        peer_scores=peer_scores,
+                    ),
+                    -o.opportunity_score,
+                    o.symbol,
+                ),
+            )
+            # Expose novelty metadata on score_components for transparency.
+            for o in opportunities:
+                fam = _opp_family(o)
+                adj = novelty_adjusted_score(
+                    o.opportunity_score, fam, sat, peer_scores=peer_scores
+                )
+                comps = dict(o.score_components or {})
+                comps["research_novelty_adjusted"] = float(adj)
+                comps["hypothesis_family_saturation"] = float(
+                    sat.get(fam, {}).get("priorExperimentCount") or 0
+                )
+                o.score_components = comps
+        else:
+            opportunities = sorted(
+                opportunities,
+                key=lambda o: o.opportunity_score,
+                reverse=True,
+            )
 
         hypotheses: list[Hypothesis] = []
         used_llm = False

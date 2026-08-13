@@ -116,10 +116,29 @@ async def _lookup_prior_evidence(
 
     if hyp is not None:
         classification = hyp.pipeline_outcome or hyp.status
+        # Walk to an evaluated ancestor/self if this node is only a pending follow-up marker
+        from app.services.experiment_equivalence import is_pending_memory_state
+
+        cursor = hyp
+        visited: set[UUID] = set()
+        while (
+            cursor is not None
+            and is_pending_memory_state(cursor.pipeline_outcome or cursor.status)
+            and cursor.parent_hypothesis_id
+            and cursor.parent_hypothesis_id not in visited
+        ):
+            visited.add(cursor.id)
+            parent = await session.get(HypothesisRecord, cursor.parent_hypothesis_id)
+            if parent is None:
+                break
+            cursor = parent
+            classification = parent.pipeline_outcome or parent.status
+
+        evidence_hyp_id = cursor.id if cursor is not None else similar_hypothesis_id
         ev = (
             await session.execute(
                 select(EvaluationRecord).where(
-                    EvaluationRecord.hypothesis_id == similar_hypothesis_id
+                    EvaluationRecord.hypothesis_id == evidence_hyp_id
                 )
             )
         ).scalar_one_or_none()
@@ -129,6 +148,14 @@ async def _lookup_prior_evidence(
             ep = ev.payload or {}
             risk_flags = list(ep.get("risk_flags") or [])
             weaknesses = list(ep.get("weaknesses") or [])
+            similar_hypothesis_id = evidence_hyp_id
+            if cursor is not None:
+                title = cursor.title
+                payload = cursor.payload or {}
+                generation = int(cursor.research_generation or 0)
+                universe = list(payload.get("asset_universe") or [])
+                hyp_type = payload.get("hypothesis_type")
+                holding = payload.get("holding_period")
 
         report = (
             await session.execute(

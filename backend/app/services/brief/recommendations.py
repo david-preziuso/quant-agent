@@ -50,16 +50,113 @@ def build_recommendation_from_experiment(
     classification: EvaluationStatus | None,
     metrics: dict[str, float],
     opportunity_score: int | None = None,
+    unresolved_question: str | None = None,
+    evidence_gate_target: str | None = None,
 ) -> RecommendedResearch:
     """Create one concrete follow-up experiment grounded in critic + results."""
     symbol = hypothesis.asset_universe[0] if hypothesis.asset_universe else "the universe"
     hyp_type = hypothesis.hypothesis_type.value.replace("_", " ").lower()
     status = classification or (report.status if report else None)
+    gate = (evidence_gate_target or "").upper()
 
-    if status == EvaluationStatus.INSUFFICIENT_EVIDENCE:
+    # Prefer gate-targeted follow-ups when evidence gates identify the unresolved question.
+    if gate == "PORTFOLIO_VIABILITY" or "SIGNAL_POSITIVE_STRATEGY_WEAK" in risk_flags:
+        title = f"Strategy attribution for {symbol} {hyp_type}"
+        research_question = unresolved_question or (
+            f"Why does positive event-level excess for “{hypothesis.title}” fail to "
+            "translate into portfolio excess (turnover, overlap, exposure, or costs)?"
+        )
+        rationale = (
+            f"Evidence gates show signal quality without portfolio viability for "
+            f"“{hypothesis.title}”. Next step should diagnose implementation, not re-fit."
+        )
+        proposed_change = (
+            critic_steps[0]
+            if critic_steps
+            else (
+                "Attribute portfolio underperformance vs event excess via turnover, "
+                "holding-window overlap, exposure, and transaction-cost scenarios."
+            )
+        )
+    elif gate == "VALIDATION" or "OOS_WEAKENED" in risk_flags:
+        title = f"Regime attribution for {symbol} {hyp_type}"
+        research_question = unresolved_question or (
+            f"Why does the effect for “{hypothesis.title}” differ between discovery "
+            "and validation periods?"
+        )
+        rationale = (
+            "Chronological validation diverged from discovery. Propose regime attribution "
+            "before expanding parameters for profit."
+        )
+        proposed_change = (
+            critic_steps[0]
+            if critic_steps
+            else (
+                "Split events by high/low volatility and bull/bear market regimes; "
+                "compare event excess with frozen parameters."
+            )
+        )
+    elif gate == "SAMPLE_QUALITY":
+        from app.services.experiment_lineage import cross_sectional_title
+
+        title = cross_sectional_title(
+            hyp_type=hypothesis.hypothesis_type.value,
+            origin_symbol=symbol if symbol != "the universe" else None,
+        )
+        research_question = unresolved_question or (
+            f"Across the supported universe, can we obtain more independent events for "
+            f"the {hyp_type} rule from “{hypothesis.title}” without weakening thresholds first?"
+        )
+        rationale = (
+            f"Sample-quality gate failed/partial for “{hypothesis.title}”. "
+            "Expand universe/history before arbitrarily weakening filters."
+        )
+        proposed_change = (
+            "Expand across the full configured asset universe; collect qualifying events; "
+            "report raw vs independent event counts with event-matched SPY excess."
+        )
+    elif gate == "STATISTICAL_EVIDENCE" or "CI_CROSSES_ZERO" in risk_flags:
+        title = f"Independent-event sample expansion for {symbol} {hyp_type}"
+        research_question = unresolved_question or (
+            "Does a cleaner independent-event sample (cooldown / cross-section / longer "
+            "history) make the confidence interval exclude zero?"
+        )
+        rationale = (
+            f"Statistical evidence for “{hypothesis.title}” remains inconclusive "
+            "(CI crosses zero or effect size weak)."
+        )
+        proposed_change = (
+            critic_steps[0]
+            if critic_steps
+            else (
+                "Increase independent events via universe expansion and non-overlap cooldown; "
+                "recompute block-bootstrap CI."
+            )
+        )
+    elif gate == "IMPLEMENTATION_COSTS" or any(
+        f.startswith("EDGE_") and "COST" in f for f in risk_flags
+    ):
+        title = f"Lower-turnover cost survival test for {symbol} {hyp_type}"
+        research_question = unresolved_question or (
+            "Does the edge survive lower-turnover implementations under 1/5/10 bps costs?"
+        )
+        rationale = (
+            f"Implementation-cost gate indicates edge weakens/disappears after costs for "
+            f"“{hypothesis.title}”."
+        )
+        proposed_change = (
+            "Segment by signal strength; reduce trade frequency on weaker signals; "
+            "recompute net excess under 1/5/10 bps per side."
+        )
+    elif status == EvaluationStatus.INSUFFICIENT_EVIDENCE:
         n = int(metrics.get("n_trades", 0))
-        title = f"Cross-sectional expansion for {symbol} {hyp_type}"
-        research_question = (
+        from app.services.experiment_lineage import cross_sectional_title
+
+        title = cross_sectional_title(
+            hyp_type=hypothesis.hypothesis_type.value,
+            origin_symbol=symbol if symbol != "the universe" else None,
+        )
+        research_question = unresolved_question or (
             f"Across the current asset universe, how many qualifying events match the "
             f"{hyp_type} filters from “{hypothesis.title}”, and what are event-matched "
             "multi-horizon returns versus SPY?"
@@ -77,7 +174,7 @@ def build_recommendation_from_experiment(
     elif status == EvaluationStatus.REJECTED:
         alt = _opposite_behavior(hypothesis)
         title = f"Test {alt} after {symbol}-like shocks"
-        research_question = (
+        research_question = unresolved_question or (
             f"Do {symbol}-like conditions (as observed in the source opportunity) "
             f"exhibit {alt} under otherwise comparable entry filters?"
         )
@@ -97,20 +194,19 @@ def build_recommendation_from_experiment(
             f"Invert the expected behavior from {hyp_type} toward {alt}, keeping "
             "comparable shock/volume/volatility filters, then re-evaluate empirically."
         )
-        # Prefer a critic-derived concrete step when it is specific enough
         for step in critic_steps:
             if len(step) > 40 and "walk-forward" not in step.lower():
                 proposed_change = step
                 break
     elif status == EvaluationStatus.NEEDS_MORE_RESEARCH:
-        title = f"Regime-split retest of {symbol} {hyp_type}"
-        research_question = (
+        title = f"Targeted retest of {symbol} {hyp_type}"
+        research_question = unresolved_question or (
             f"Is performance of the {symbol} {hyp_type} strategy regime-dependent "
             "(e.g. high-volatility vs low-volatility market periods)?"
         )
         rationale = (
-            f"Results for “{hypothesis.title}” were inconclusive. Critic follow-ups "
-            "and risk flags indicate the need for controlled variants before promotion."
+            f"Results for “{hypothesis.title}” were inconclusive. Evidence gates indicate "
+            "the need for a controlled follow-up before promotion."
         )
         proposed_change = (
             critic_steps[0]
@@ -119,7 +215,7 @@ def build_recommendation_from_experiment(
         )
     else:
         title = f"Walk-forward validation for {symbol} {hyp_type}"
-        research_question = (
+        research_question = unresolved_question or (
             f"Does the promising {symbol} {hyp_type} result hold under walk-forward "
             "and out-of-sample validation?"
         )
@@ -147,6 +243,11 @@ def build_recommendation_from_experiment(
         status=RecommendationStatus.PROPOSED,
         grounded_metrics=metrics,
         source_classification=status,
+        experiment_spec={
+            "unresolved_question": unresolved_question or research_question,
+            "evidence_gate_target": evidence_gate_target,
+            "parent_experiment_id": str(hypothesis.hypothesis_id),
+        },
     )
 
 

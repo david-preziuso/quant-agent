@@ -287,6 +287,7 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
             build_experiment_spec,
             materialize_same_run_followups,
         )
+        from app.services.memory_followup import follow_up_fingerprint
         from app.services.universe import get_universe_symbols
 
         agent = ResearchMemoryAgent()
@@ -326,10 +327,10 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
                     HypothesisPipelineOutcome.FOLLOW_UP_CREATED,
                     decision.reason,
                 )
-                key = (
-                    f"{decision.follow_up_kind}|"
-                    f"{decision.previous_hypothesis_id}|"
-                    f"{hypothesis.hypothesis_type.value}"
+                key = follow_up_fingerprint(
+                    decision.follow_up_kind,
+                    decision.previous_hypothesis_id or hypothesis.hypothesis_id,
+                    hypothesis.hypothesis_type,
                 )
                 if key not in seen_follow_up_keys and decision.follow_up_title:
                     seen_follow_up_keys.add(key)
@@ -488,6 +489,10 @@ async def memory_node(state: GraphState, session: AsyncSession) -> GraphState:
     counts["memory_matches"] = result.get("memory_matches", 0)
     counts["novel_hypotheses"] = result.get("novel", 0)
     counts["followups_executed"] = result.get("same_run_started", 0)
+    counts["followups_queued"] = result.get("same_run_started", 0)
+    counts["failed_experiments"] = (
+        int(counts.get("failed_experiments") or 0) + int(result.get("same_run_failed") or 0)
+    )
     dispositions = dict(counts.get("dispositions") or {})
     dispositions["FOLLOW_UP_CREATED"] = dispositions.get("FOLLOW_UP_CREATED", 0) + result.get(
         "follow_ups", 0
@@ -813,6 +818,7 @@ async def backtesting_node(state: GraphState, session: AsyncSession) -> GraphSta
 
         agent = BacktestingAgent()
         results = []
+        failed = 0
         for plan_data in state.get("plans") or []:
             plan = ResearchPlan.model_validate(plan_data)
             try:
@@ -824,6 +830,7 @@ async def backtesting_node(state: GraphState, session: AsyncSession) -> GraphSta
                 )
                 results.append(result.model_dump(mode="json"))
             except Exception as exc:  # noqa: BLE001 — record outcome per hypothesis
+                failed += 1
                 msg = str(exc)
                 outcome = HypothesisPipelineOutcome.BACKTEST_FAILED
                 lower = msg.lower()
@@ -842,8 +849,12 @@ async def backtesting_node(state: GraphState, session: AsyncSession) -> GraphSta
                 )
         return {
             "backtest_results": results,
-            "output_summary": {"strategies_backtested": len(results)},
-            "decision": f"Completed {len(results)} backtests",
+            "failed": failed,
+            "output_summary": {
+                "strategies_backtested": len(results),
+                "failed_experiments": failed,
+            },
+            "decision": f"Completed {len(results)} backtests ({failed} failed)",
         }
 
     result = await _run_with_retries(
@@ -855,6 +866,9 @@ async def backtesting_node(state: GraphState, session: AsyncSession) -> GraphSta
     )
     counts = dict(state.get("counts") or {})
     counts["strategies_backtested"] = len(result["backtest_results"])
+    counts["failed_experiments"] = int(counts.get("failed_experiments") or 0) + int(
+        result.get("failed") or 0
+    )
     await update_run_state(session, run_id, ResearchRunState.BACKTESTING, counts=counts)
     return {
         "state": ResearchRunState.BACKTESTING.value,
@@ -882,6 +896,7 @@ async def critic_node(state: GraphState, session: AsyncSession) -> GraphState:
         }
         evaluations = []
         promising = needs = rejected = passed = insufficient = 0
+        zero_event = 0
         for result_data in state.get("backtest_results") or []:
             result = BacktestResult.model_validate(result_data)
             hid = str(result.hypothesis_id)
@@ -895,6 +910,14 @@ async def critic_node(state: GraphState, session: AsyncSession) -> GraphState:
                     "Missing hypothesis or plan for critic evaluation",
                 )
                 continue
+            n_trades = int(result.metrics.n_trades or 0)
+            event_count = int(
+                result.metrics.event_count
+                if result.metrics.event_count is not None
+                else n_trades
+            )
+            if event_count <= 0 and n_trades <= 0:
+                zero_event += 1
             evaluation = await agent.run(
                 session,
                 CriticRequest(
@@ -965,15 +988,20 @@ async def critic_node(state: GraphState, session: AsyncSession) -> GraphState:
             "rejected": rejected,
             "passed": passed,
             "insufficient": insufficient,
+            "zero_event": zero_event,
+            "experiments_completed": len(evaluations),
             "output_summary": {
                 "promising": promising,
                 "needs_more_research": needs,
                 "rejected": rejected,
                 "insufficient_evidence": insufficient,
+                "experiments_completed": len(evaluations),
+                "zero_event_experiments": zero_event,
             },
             "decision": (
                 f"Critic: {promising} promising, {needs} need more research, "
-                f"{rejected} rejected, {insufficient} insufficient evidence"
+                f"{rejected} rejected, {insufficient} insufficient evidence, "
+                f"{zero_event} zero-event"
             ),
         }
 
@@ -990,6 +1018,8 @@ async def critic_node(state: GraphState, session: AsyncSession) -> GraphState:
     counts["rejected"] = result["rejected"]
     counts["passed_validation"] = result["passed"]
     counts["insufficient_evidence"] = result["insufficient"]
+    counts["experiments_completed"] = result.get("experiments_completed", 0)
+    counts["zero_event_experiments"] = result.get("zero_event", 0)
     ranked = [
         e["hypothesis_id"]
         for e in sorted(result["evaluations"], key=lambda x: x["validation_score"], reverse=True)

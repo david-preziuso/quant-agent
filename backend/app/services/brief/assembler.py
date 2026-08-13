@@ -229,16 +229,52 @@ async def assemble_research_brief(
 
     observations = synthesize_market_observations(opportunities, limit=5)
     memory_meta_by_hid: dict[str, dict] = {}
+    lineage_by_hid: dict[str, dict] = {}
     for row in hyp_rows:
         meta = row.memory_metadata or (row.payload or {}).get("memory_metadata") or {}
         if isinstance(meta, dict) and meta:
             memory_meta_by_hid[str(row.id)] = meta
+        payload = row.payload or {}
+        lineage = payload.get("lineage") if isinstance(payload, dict) else None
+        spec = payload.get("experiment_spec") if isinstance(payload, dict) else None
+        merged: dict = {}
+        if isinstance(lineage, dict):
+            merged.update(lineage)
+        if isinstance(spec, dict):
+            for key in (
+                "origin_hypothesis_symbol",
+                "matched_prior_symbol",
+                "experiment_universe",
+                "experiment_mode",
+                "representative_asset",
+                "hypothesis_family",
+            ):
+                if key in spec and key not in merged:
+                    merged[key] = spec[key]
+            if "asset_universe" in spec and "experiment_universe" not in merged:
+                merged["experiment_universe"] = spec["asset_universe"]
+        if not merged.get("origin_hypothesis_symbol") and isinstance(payload, dict):
+            univ = payload.get("asset_universe") or []
+            if isinstance(univ, list) and univ and len(univ) < 5:
+                merged["origin_hypothesis_symbol"] = univ[0]
+            elif isinstance(univ, list) and univ:
+                # Prefer lineage-style origin when available on payload
+                merged["origin_hypothesis_symbol"] = (
+                    payload.get("origin_hypothesis_symbol") or univ[0]
+                )
+                merged.setdefault("experiment_universe", univ)
+                merged.setdefault("experiment_mode", "EVENT_STUDY")
+        if isinstance(payload, dict) and payload.get("hypothesis_type"):
+            merged.setdefault("hypothesis_family", payload.get("hypothesis_type"))
+        if merged:
+            lineage_by_hid[str(row.id)] = merged
     learnings = synthesize_learnings(
         hypotheses=hypotheses,
         reports_by_hid=reports_by_hid,
         hyp_outcomes=hyp_outcomes,
         metrics_by_hid=metrics_by_hid,
         memory_meta_by_hid=memory_meta_by_hid,
+        lineage_by_hid=lineage_by_hid,
     )
     actual_dups = sum(
         1
@@ -250,7 +286,21 @@ async def assemble_research_brief(
             HypothesisPipelineOutcome.DUPLICATE_REJECTED.value,
         }
     )
-    dup_note = duplicate_note(actual_dups)
+    follow_ups_created = sum(
+        1
+        for h in hyp_rows
+        if h.pipeline_outcome == HypothesisPipelineOutcome.FOLLOW_UP_CREATED.value
+    )
+    duplicate_rejected = sum(
+        1
+        for h in hyp_rows
+        if h.pipeline_outcome == HypothesisPipelineOutcome.DUPLICATE_REJECTED.value
+    )
+    dup_note = duplicate_note(
+        actual_dups,
+        follow_ups_created=follow_ups_created,
+        duplicate_rejected=duplicate_rejected,
+    )
 
     brief_opportunities = build_brief_opportunities(
         opportunities,
@@ -306,6 +356,8 @@ async def assemble_research_brief(
             risk_flags = list(
                 (report.risk_flags if report else None) or payload.get("risk_flags") or []
             )
+            unresolved_question = payload.get("unresolved_question")
+            evidence_gate_target = payload.get("evidence_gate_target")
             classification = report.status if report else None
             if classification is None and outcome:
                 try:
@@ -334,6 +386,8 @@ async def assemble_research_brief(
                     classification=classification,
                     metrics=metrics,
                     opportunity_score=opp_score_by_id.get(str(oid)) if oid else None,
+                    unresolved_question=unresolved_question,
+                    evidence_gate_target=evidence_gate_target,
                 )
             )
         if generated:
@@ -373,44 +427,32 @@ async def assemble_research_brief(
         if (row.payload or {}).get("research_type") == "FOLLOW_UP"
         or int(row.research_generation or 0) > 0
     )
-    new_completed = max(0, completed - followup_count)
-    followup_stats = (run.metadata_ or {}).get("followup_stats") or {}
-    from app.schemas.domain import AutonomousResearchSummary
+    new_completed = max(0, completed - int(counts.followups_executed or 0))
+    from app.services.run_summary import build_canonical_run_summary
 
-    autonomous = AutonomousResearchSummary(
-        new_assets_scanned=counts.assets_analyzed,
-        new_opportunities=counts.opportunities_identified,
+    canonical = build_canonical_run_summary(
+        counts,
+        recommendations=recommendations,
+        observations_count=len(observations),
+        completed_experiments=completed,
+    )
+    counts = canonical.apply_to_counts(
+        counts if isinstance(counts, ResearchRunCounts) else ResearchRunCounts.model_validate(counts)
+    )
+    autonomous = canonical.to_autonomous(
+        assets=counts.assets_analyzed,
+        opportunities=counts.opportunities_identified,
         new_hypotheses=max(0, counts.hypotheses_generated - followup_count),
         new_experiments_completed=new_completed,
-        followups_considered=int(followup_stats.get("considered") or 0),
-        followups_completed=int(followup_stats.get("started") or followup_count),
-        followups_deferred=sum(
-            1 for r in recommendations if r.status == RecommendationStatus.DEFERRED
-        ),
-        followups_failed=int(followup_stats.get("failed") or 0),
-        summary=(
-            f"New market research: {counts.assets_analyzed} assets scanned, "
-            f"{counts.opportunities_identified} opportunities, "
-            f"{max(0, counts.hypotheses_generated - followup_count)} new hypotheses, "
-            f"{new_completed} new experiments completed. "
-            f"Follow-up research: {int(followup_stats.get('considered') or 0)} considered, "
-            f"{int(followup_stats.get('started') or followup_count)} completed, "
-            f"{sum(1 for r in recommendations if r.status == RecommendationStatus.DEFERRED)} deferred."
-        ),
+        followups_failed=int(((run.metadata_ or {}).get("followup_stats") or {}).get("failed") or 0),
     )
-
-    headline = (
-        f"{len(observations)} notable market observation"
-        f"{'s' if len(observations) != 1 else ''} · "
-        f"{completed} completed experiment{'s' if completed != 1 else ''} · "
-        f"{len(recommendations)} follow-up{'s' if len(recommendations) != 1 else ''} proposed"
-    )
+    headline = canonical.headline
 
     return ResearchBrief(
         research_run_id=run_id,
         state=summary.state,
         headline=headline,
-        counts=counts if isinstance(counts, ResearchRunCounts) else ResearchRunCounts.model_validate(counts),
+        counts=counts,
         promising_hypothesis_ids=promising_ids,
         reports=reports,
         executive_summary=executive,
@@ -426,5 +468,5 @@ async def assemble_research_brief(
         what_happens_next=what_next,
         autonomous_research=autonomous,
         opportunities=opportunities,
-        funnel=counts if isinstance(counts, ResearchRunCounts) else ResearchRunCounts.model_validate(counts),
+        funnel=counts,
     )

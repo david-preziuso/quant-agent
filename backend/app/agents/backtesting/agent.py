@@ -73,17 +73,9 @@ class BacktestingAgent:
         # For event studies, attach chronological IS/OOS windows even in DISCOVERY
         # so metrics can be reported separately without changing execution window.
         if use_event_study and working_plan.in_sample_end is None:
-            from app.services.oos_validation import chronological_split
+            from app.services.oos_validation import apply_three_period_to_plan
 
-            in_end, oos_start = chronological_split(
-                working_plan.backtest_start, working_plan.backtest_end
-            )
-            working_plan = working_plan.model_copy(
-                update={
-                    "in_sample_end": in_end,
-                    "out_of_sample_start": oos_start,
-                }
-            )
+            working_plan = apply_three_period_to_plan(working_plan)
 
         if use_event_study:
             bt_start = working_plan.backtest_start
@@ -163,6 +155,56 @@ class BacktestingAgent:
                     "in_sample_metrics": _period_dict(is_m),
                     "out_of_sample_metrics": _period_dict(oos_m),
                 }
+            )
+
+        # Final holdout slice when three-period exposure is present
+        exposure = working_plan.period_exposure or {}
+        hold_start = exposure.get("finalHoldoutStart")
+        hold_end = exposure.get("finalHoldoutEnd")
+        if hold_start and hold_end:
+            from datetime import date as date_cls
+
+            hs = date_cls.fromisoformat(str(hold_start))
+            he = date_cls.fromisoformat(str(hold_end))
+            hold_trades = [
+                t
+                for t in trades
+                if hs <= (t.signal_date or t.entry_date) <= he
+            ]
+            # Only compute holdout metrics when stage explicitly requests it
+            if working_plan.validation_stage == ValidationStage.FINAL_HOLDOUT:
+                hold_m = aggregate_event_metrics(hold_trades)
+                metrics = metrics.model_copy(
+                    update={
+                        "final_holdout_metrics": {
+                            "n_trades": float(hold_m.n_trades),
+                            "event_count": float(hold_m.event_count or hold_m.n_trades),
+                            "event_mean_excess_return": float(
+                                hold_m.event_mean_excess_return or 0.0
+                            ),
+                            "win_rate": float(hold_m.win_rate),
+                        }
+                    }
+                )
+            else:
+                # Record exposure metadata without evaluating holdout
+                metrics = metrics.model_copy(
+                    update={
+                        "period_exposure": {
+                            **{k: str(v) for k, v in exposure.items()},
+                            "final_holdout_status": "UNTOUCHED",
+                        }
+                    }
+                )
+
+        from app.services.transaction_costs import apply_transaction_cost_scenarios
+        from app.services.signal_vs_strategy import signal_vs_strategy_assessment
+
+        metrics = apply_transaction_cost_scenarios(metrics, trades)
+        svs = signal_vs_strategy_assessment(metrics)
+        if svs.get("flag"):
+            metrics = metrics.model_copy(
+                update={"signal_vs_strategy_flag": str(svs["flag"])}
             )
 
         result = BacktestResult(

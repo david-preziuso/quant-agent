@@ -85,6 +85,7 @@ class ValidationStage(StrEnum):
     OUT_OF_SAMPLE = "OUT_OF_SAMPLE"
     ROBUSTNESS = "ROBUSTNESS"
     FINAL = "FINAL"
+    FINAL_HOLDOUT = "FINAL_HOLDOUT"
 
 
 class LearningKind(StrEnum):
@@ -325,6 +326,8 @@ class ResearchPlan(BaseModel):
     # Chronological OOS split (inclusive discovery/in-sample ends at in_sample_end).
     in_sample_end: date | None = None
     out_of_sample_start: date | None = None
+    # Discovery / validation / final-holdout exposure metadata (ISO date strings).
+    period_exposure: dict[str, str] | None = None
     # Event-study forward horizons (trading days). Empty → holding_period only / defaults.
     horizons: list[int] = Field(default_factory=list)
     evaluation_metrics: list[str] = Field(
@@ -366,9 +369,36 @@ class PerformanceMetrics(BaseModel):
     event_return_std: float | None = None
     event_excess_ci_low: float | None = None
     event_excess_ci_high: float | None = None
-    # Optional chronological split metrics (same schema fields nested as dicts when present).
+    # Independence-aware event counts / CIs
+    independent_event_count: int | None = None
+    independent_event_mean_excess: float | None = None
+    independent_event_excess_ci_low: float | None = None
+    independent_event_excess_ci_high: float | None = None
+    # False when independent sample is too small for bootstrap/inferential CI.
+    statistical_inference_available: bool | None = None
+    # Optional chronological split metrics
     in_sample_metrics: dict[str, float] | None = None
     out_of_sample_metrics: dict[str, float] | None = None
+    final_holdout_metrics: dict[str, float] | None = None
+    # Gross vs net (transaction costs)
+    gross_return: float | None = None
+    gross_excess_return: float | None = None
+    gross_sharpe: float | None = None
+    net_return_1bps: float | None = None
+    net_excess_return_1bps: float | None = None
+    net_sharpe_1bps: float | None = None
+    net_return_5bps: float | None = None
+    net_excess_return_5bps: float | None = None
+    net_sharpe_5bps: float | None = None
+    net_return_10bps: float | None = None
+    net_excess_return_10bps: float | None = None
+    net_sharpe_10bps: float | None = None
+    estimated_transaction_cost_5bps: float | None = None
+    # Signal vs strategy diagnostics
+    signal_vs_strategy_flag: str | None = None
+    # Evidence windows exposure (ISO dates as strings in nested dict)
+    period_exposure: dict[str, str] | None = None
+    model_config = {"extra": "allow"}
 
 
 class TradeRecord(BaseModel):
@@ -414,6 +444,11 @@ class EvaluationResult(BaseModel):
     weaknesses: list[str] = Field(default_factory=list)
     risk_flags: list[str] = Field(default_factory=list)
     recommended_next_steps: list[str] = Field(default_factory=list)
+    # Explainable evidence gates (deterministic)
+    evidence_gates: list[dict[str, Any]] = Field(default_factory=list)
+    classification_why: str | None = None
+    unresolved_question: str | None = None
+    evidence_gate_target: str | None = None
 
 
 class ResearchReport(BaseModel):
@@ -474,8 +509,15 @@ class ResearchRunCounts(BaseModel):
     duplicate_rejected: int = 0
     follow_ups_created: int = 0
     followups_executed: int = 0
+    followups_queued: int = 0
+    experiments_completed: int = 0
+    zero_event_experiments: int = 0
+    failed_experiments: int = 0
     insufficient_evidence: int = 0
     invalid_hypotheses: int = 0
+    recommendations_generated: int = 0
+    recommendations_deferred: int = 0
+    recommendations_proposed: int = 0
     dispositions: dict[str, int] = Field(default_factory=dict)
 
 
@@ -648,8 +690,14 @@ class AutonomousResearchSummary(BaseModel):
     new_opportunities: int = 0
     new_hypotheses: int = 0
     new_experiments_completed: int = 0
+    followups_created: int = 0
+    followups_queued: int = 0
+    followups_executed: int = 0
     followups_considered: int = 0
     followups_completed: int = 0
     followups_deferred: int = 0
     followups_failed: int = 0
+    recommendations_generated: int = 0
+    recommendations_deferred: int = 0
+    recommendations_proposed: int = 0
     summary: str = ""

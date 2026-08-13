@@ -256,8 +256,16 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
     if data.headline and data.headline != summary:
         pdf.muted(data.headline)
 
-    # Funnel snapshot
+    # Funnel snapshot — counters from canonical ResearchRunCounts only
     c = data.counts
+    from app.services.run_summary import build_canonical_run_summary
+
+    canonical = build_canonical_run_summary(
+        c,
+        recommendations=list(data.recommendations or []),
+        observations_count=len(data.market_observations or []),
+        completed_experiments=int(getattr(c, "experiments_completed", 0) or 0),
+    )
     pdf.section("Run Snapshot")
     pdf.metric_row(
         [
@@ -265,27 +273,31 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
             ("Anomalies", str(c.anomalies_detected)),
             ("Opportunities", str(c.opportunities_identified)),
             ("Hypotheses", str(c.hypotheses_generated)),
-            ("Memory hits", str(getattr(c, "memory_matches", 0) or c.duplicates_skipped)),
-            ("Follow-ups", str(getattr(c, "followups_generated", 0) or getattr(c, "follow_ups_created", 0))),
+            ("Memory hits", str(canonical.memory_matches)),
+            ("FU created", str(canonical.followups_created)),
         ]
     )
     pdf.metric_row(
         [
-            ("Executed", str(getattr(c, "followups_executed", 0))),
+            ("FU executed", str(canonical.followups_executed)),
+            ("FU queued", str(canonical.followups_queued)),
+            ("Recs gen", str(canonical.recommendations_generated)),
+            ("Recs deferred", str(canonical.recommendations_deferred)),
+            ("Completed", str(canonical.experiments_completed)),
             ("Backtested", str(c.strategies_backtested)),
+        ]
+    )
+    pdf.metric_row(
+        [
             ("Promising", str(c.promising)),
             ("Needs more", str(c.needs_more_research)),
             ("Insufficient", str(c.insufficient_evidence)),
             ("Rejected", str(c.rejected)),
+            ("Dup reject", str(canonical.duplicate_rejected)),
+            ("Zero-event", str(getattr(c, "zero_event_experiments", 0))),
         ]
     )
-    if c.duplicates_skipped or getattr(c, "follow_ups_created", 0):
-        pdf.muted(
-            f"Research Memory: {c.duplicates_skipped} legacy skips, "
-            f"{getattr(c, 'follow_ups_created', 0)} follow-ups generated, "
-            f"{getattr(c, 'followups_executed', 0)} executed this run, "
-            f"{getattr(c, 'duplicate_rejected', 0)} duplicate rejects."
-        )
+    pdf.muted(canonical.memory_disposition_note)
 
     # Market observations (top 3)
     pdf.section("Market Observations")
@@ -407,6 +419,15 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
 
         m = featured.metrics
         if m:
+            raw_n = featured.raw_event_count
+            if raw_n is None:
+                raw_n = m.event_count if m.event_count is not None else m.n_trades
+            indep_n = featured.independent_event_count
+            if indep_n is None:
+                indep_n = getattr(m, "independent_event_count", None)
+            events_label = (
+                f"{raw_n}/{indep_n}" if indep_n is not None else str(raw_n)
+            )
             pdf.metric_row(
                 [
                     ("Return", _pct(m.total_return)),
@@ -419,13 +440,79 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
                     ),
                     ("Sharpe", _num(m.sharpe)),
                     ("Max DD", _pct(m.max_drawdown)),
-                    ("Events", str(m.event_count or m.n_trades)),
+                    ("Raw/Indep", events_label),
                 ]
             )
+            if featured.origin_hypothesis_symbol or featured.experiment_mode:
+                pdf.muted(
+                    "Lineage: "
+                    + (
+                        f"origin {featured.origin_hypothesis_symbol}"
+                        if featured.origin_hypothesis_symbol
+                        else "origin n/a"
+                    )
+                    + (
+                        f"  ·  family {featured.hypothesis_family}"
+                        if featured.hypothesis_family
+                        else ""
+                    )
+                    + (
+                        f"  ·  mode {featured.experiment_mode}"
+                        if featured.experiment_mode
+                        else ""
+                    )
+                )
+            if featured.signal_vs_strategy_flag or (
+                featured.event_mean_excess_return is not None
+                and featured.portfolio_excess_return is not None
+            ):
+                pdf.muted("SIGNAL VS STRATEGY")
+                pdf.body(
+                    _clip(
+                        f"Signal mean event excess {_pct(featured.event_mean_excess_return)}; "
+                        f"Strategy portfolio excess {_pct(featured.portfolio_excess_return)}"
+                        + (
+                            f" — {featured.signal_vs_strategy_flag}"
+                            if featured.signal_vs_strategy_flag
+                            else ""
+                        ),
+                        220,
+                    ),
+                    size=8,
+                    leading=3.8,
+                )
+            if getattr(m, "net_excess_return_5bps", None) is not None:
+                pdf.muted(
+                    "Transaction costs (est.): "
+                    f"net excess @5bps {_pct(m.net_excess_return_5bps)}"
+                    + (
+                        f"  ·  @1bps {_pct(getattr(m, 'net_excess_return_1bps', None))}"
+                        if getattr(m, "net_excess_return_1bps", None) is not None
+                        else ""
+                    )
+                    + (
+                        f"  ·  @10bps {_pct(getattr(m, 'net_excess_return_10bps', None))}"
+                        if getattr(m, "net_excess_return_10bps", None) is not None
+                        else ""
+                    )
+                )
             is_m = m.in_sample_metrics or {}
             oos_m = m.out_of_sample_metrics or {}
+            inference_ok = getattr(m, "statistical_inference_available", None)
+            if inference_ok is False:
+                pdf.muted(
+                    "Statistical inference unavailable (insufficient independent events); "
+                    "CIs omitted. Descriptive metrics shown only."
+                )
             if is_m or oos_m:
-                pdf.muted("Chronological validation (parameters frozen before OOS):")
+                is_n = float(is_m.get("event_count", is_m.get("n_trades", 0)) or 0)
+                if is_n <= 0 and oos_m:
+                    pdf.muted(
+                        "Validation note: discovery/in-sample had zero qualifying events — "
+                        "later period is not treated as meaningful OOS validation."
+                    )
+                else:
+                    pdf.muted("Chronological validation (parameters frozen before OOS):")
                 if is_m:
                     pdf.metric_row(
                         [
@@ -442,14 +529,16 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
                             (
                                 "IS 95% CI lo",
                                 _pct(is_m.get("event_excess_ci_low"))
-                                if is_m.get("event_excess_ci_low") is not None
-                                else "-",
+                                if inference_ok is not False
+                                and is_m.get("event_excess_ci_low") is not None
+                                else "n/a",
                             ),
                             (
                                 "IS 95% CI hi",
                                 _pct(is_m.get("event_excess_ci_high"))
-                                if is_m.get("event_excess_ci_high") is not None
-                                else "-",
+                                if inference_ok is not False
+                                and is_m.get("event_excess_ci_high") is not None
+                                else "n/a",
                             ),
                         ]
                     )
@@ -469,16 +558,33 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
                             (
                                 "OOS 95% CI lo",
                                 _pct(oos_m.get("event_excess_ci_low"))
-                                if oos_m.get("event_excess_ci_low") is not None
-                                else "-",
+                                if inference_ok is not False
+                                and is_m.get("event_count", is_m.get("n_trades", 1)) not in (0, 0.0)
+                                and oos_m.get("event_excess_ci_low") is not None
+                                else "n/a",
                             ),
                             (
                                 "OOS 95% CI hi",
                                 _pct(oos_m.get("event_excess_ci_high"))
-                                if oos_m.get("event_excess_ci_high") is not None
-                                else "-",
+                                if inference_ok is not False
+                                and is_m.get("event_count", is_m.get("n_trades", 1)) not in (0, 0.0)
+                                and oos_m.get("event_excess_ci_high") is not None
+                                else "n/a",
                             ),
                         ]
+                    )
+            if featured.evidence_gates:
+                pdf.muted("EVIDENCE GATES")
+                for g in featured.evidence_gates[:8]:
+                    name = str(g.get("name") or "?")
+                    state = str(g.get("state") or "?")
+                    detail = str(g.get("detail") or "")
+                    pdf.bullet(_clip(f"{name}: {state} — {detail}", 160))
+                if featured.unresolved_question:
+                    pdf.body(
+                        _clip(f"Unresolved: {featured.unresolved_question}", 220),
+                        size=8,
+                        leading=3.8,
                     )
         else:
             pdf.muted("Metrics unavailable.")
