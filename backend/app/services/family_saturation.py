@@ -99,6 +99,49 @@ def novelty_penalty_for_family(
     return min(1.0, (prior + 0.5 * unresolved) / 8.0)
 
 
+def novelty_adjusted_score(
+    base_score: int,
+    family: str,
+    saturation: dict[str, dict[str, Any]],
+    *,
+    peer_scores: list[int] | None = None,
+) -> int:
+    """
+    Soft demotion for saturated families when peers have similar opportunity scores.
+
+    Does not ban a family; only breaks near-ties toward novelty.
+    """
+    penalty = novelty_penalty_for_family(family, saturation)
+    peer_scores = peer_scores or [base_score]
+    close = [s for s in peer_scores if abs(s - base_score) <= 8]
+    # Soft demotion only for meaningfully saturated families in a near-tie.
+    # Lightly explored families keep their raw score so they win near-ties.
+    if len(close) <= 1 or penalty < 0.35:
+        return base_score
+    # Up to 12-point demotion for heavily saturated families in a near-tie
+    adj = int(round(penalty * 12))
+    return max(0, min(100, base_score - adj))
+
+
+def rank_hypotheses_by_novelty(
+    items: list[tuple[str, int]],
+    saturation: dict[str, dict[str, Any]],
+) -> list[tuple[str, int]]:
+    """
+    items: list of (family, opportunity_score).
+    Returns same items reordered by novelty-adjusted score descending.
+    """
+    scores = [s for _, s in items]
+    ranked = sorted(
+        (
+            (fam, novelty_adjusted_score(score, fam, saturation, peer_scores=scores), score)
+            for fam, score in items
+        ),
+        key=lambda x: (-x[1], -x[2], x[0]),
+    )
+    return [(fam, orig) for fam, _adj, orig in ranked]
+
+
 def saturation_prompt_block(saturation: dict[str, dict[str, Any]]) -> str:
     """Compact JSON-ish text for the hypothesis prompt."""
     lines = [

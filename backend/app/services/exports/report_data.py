@@ -111,6 +111,16 @@ class ExperimentSection(BaseModel):
     score_components: dict[str, float] = Field(default_factory=dict)
     event_mean_excess_return: float | None = None
     portfolio_excess_return: float | None = None
+    evidence_gates: list[dict[str, Any]] = Field(default_factory=list)
+    unresolved_question: str | None = None
+    evidence_gate_target: str | None = None
+    evidence_why: str | None = None
+    signal_vs_strategy_flag: str | None = None
+    origin_hypothesis_symbol: str | None = None
+    experiment_mode: str | None = None
+    raw_event_count: int | None = None
+    independent_event_count: int | None = None
+    hypothesis_family: str | None = None
 
 
 class ResearchReportData(BaseModel):
@@ -526,6 +536,38 @@ async def build_research_report_data(
                 portfolio_excess_return=(
                     float(metrics.excess_return) if metrics else None
                 ),
+                evidence_gates=list(ev_payload.get("evidence_gates") or []),
+                unresolved_question=ev_payload.get("unresolved_question"),
+                evidence_gate_target=ev_payload.get("evidence_gate_target"),
+                evidence_why=(
+                    ev_payload.get("classification_why")
+                    or ev_payload.get("evidence_why")
+                    or ev_payload.get("why")
+                ),
+                signal_vs_strategy_flag=(
+                    getattr(metrics, "signal_vs_strategy_flag", None) if metrics else None
+                )
+                or (metrics.model_dump().get("signal_vs_strategy_flag") if metrics else None),
+                origin_hypothesis_symbol=(
+                    (payload.get("lineage") or {}).get("origin_hypothesis_symbol")
+                    or (payload.get("experiment_spec") or {}).get("origin_hypothesis_symbol")
+                    or (payload.get("asset_universe") or [None])[0]
+                ),
+                experiment_mode=(
+                    (payload.get("experiment_spec") or {}).get("experiment_mode")
+                    or plan_payload.get("experiment_mode")
+                ),
+                raw_event_count=(
+                    int(metrics.event_count)
+                    if metrics and metrics.event_count is not None
+                    else (int(metrics.n_trades) if metrics else None)
+                ),
+                independent_event_count=(
+                    int(metrics.independent_event_count)
+                    if metrics and getattr(metrics, "independent_event_count", None) is not None
+                    else None
+                ),
+                hypothesis_family=str(payload.get("hypothesis_type") or "") or None,
             )
         )
 

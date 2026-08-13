@@ -108,8 +108,11 @@ def _learning_for_experiment(
     report: ResearchReport | None,
     classification: str | None,
     metrics: PerformanceMetrics | None,
+    lineage: dict[str, Any] | None = None,
 ) -> ResearchLearning:
-    symbol = _symbol_from_hypothesis(hypothesis)
+    from app.services.experiment_lineage import experiment_subject_phrase, format_lineage_presentation
+
+    lineage = lineage or {}
     title = hypothesis.title
     status = None
     if classification:
@@ -131,19 +134,46 @@ def _learning_for_experiment(
             "win_rate": float(metrics.win_rate),
             "cagr": float(metrics.cagr),
         }
+    if metrics:
+        if metrics.independent_event_count is not None:
+            grounded["independent_event_count"] = float(metrics.independent_event_count)
+        if metrics.statistical_inference_available is not None:
+            grounded["statistical_inference_available"] = (
+                1.0 if metrics.statistical_inference_available else 0.0
+            )
+        if metrics.event_mean_excess_return is not None:
+            grounded.setdefault(
+                "event_mean_excess_return", float(metrics.event_mean_excess_return)
+            )
 
     hyp_type = hypothesis.hypothesis_type.value.replace("_", " ").lower()
-    sym = symbol or "the tested universe"
+    subject = experiment_subject_phrase(lineage, fallback_title=title)
+    # Display symbol for structured field: origin if present, else None for cross-section
+    display_symbol = lineage.get("origin_hypothesis_symbol") or _symbol_from_hypothesis(
+        hypothesis
+    )
+    if (lineage.get("experiment_mode") == "EVENT_STUDY") or len(
+        lineage.get("experiment_universe") or []
+    ) >= 5:
+        # Avoid implying a single-symbol result label on the learning card
+        display_symbol = lineage.get("origin_hypothesis_symbol")
+
+    lineage_note = format_lineage_presentation(lineage)
+    inference_ok = grounded.get("statistical_inference_available", 1.0) >= 0.5
+    if "statistical_inference_available" not in grounded and metrics is not None:
+        inference_ok = bool(metrics.statistical_inference_available is not False)
 
     if status == EvaluationStatus.REJECTED:
         sharpe = grounded.get("sharpe")
         dd = grounded.get("max_drawdown")
         excess = grounded.get("excess_return")
         parts = [
-            f"{sym} was investigated under a {hyp_type} hypothesis "
-            f"titled “{title}”.",
+            f"{subject.capitalize() if subject[:1].islower() else subject} "
+            f"was investigated under a {hyp_type} hypothesis.",
             "Historical testing did not support the tested rules.",
         ]
+        if lineage_note:
+            parts.insert(1, lineage_note)
         evidence: list[str] = []
         if sharpe is not None:
             evidence.append(f"Sharpe ratio of {sharpe:.2f}")
@@ -165,33 +195,55 @@ def _learning_for_experiment(
         statement = " ".join(parts)
     elif status == EvaluationStatus.INSUFFICIENT_EVIDENCE:
         n = int(grounded.get("n_trades", 0))
-        statement = (
-            f"The experiment on {sym} (“{title}”) could not be evaluated with "
-            f"adequate statistical power"
-            + (f" ({n} trades observed)" if n >= 0 else "")
-            + ". Historical evidence from this experiment is insufficient to accept "
-            "or reject the hypothesis under the tested rules."
+        indep = grounded.get("independent_event_count")
+        parts = [
+            f"{subject[0].upper() + subject[1:] if subject else 'The experiment'} "
+            f"could not be evaluated with adequate statistical power"
+            + (
+                f" ({int(indep)} independent / {n} raw events)"
+                if indep is not None
+                else (f" ({n} trades observed)" if n >= 0 else "")
+            )
+            + "."
+        ]
+        if lineage_note:
+            parts.append(lineage_note)
+        parts.append(
+            "Descriptive metrics may be shown, but inferential conclusions "
+            "(including confidence intervals) are unavailable. Historical evidence "
+            "from this experiment is insufficient to accept or reject the hypothesis "
+            "under the tested rules."
         )
+        statement = " ".join(parts)
     elif status == EvaluationStatus.NEEDS_MORE_RESEARCH:
         n_events = grounded.get("event_count", grounded.get("n_trades"))
         mean_ex = grounded.get("event_mean_excess_return", grounded.get("excess_return"))
-        ci_lo = grounded.get("event_excess_ci_low")
-        ci_hi = grounded.get("event_excess_ci_high")
+        ci_lo = grounded.get("event_excess_ci_low") if inference_ok else None
+        ci_hi = grounded.get("event_excess_ci_high") if inference_ok else None
         oos_ex = grounded.get("oos_event_mean_excess_return")
         is_ex = grounded.get("is_event_mean_excess_return")
+        is_n = grounded.get("is_event_count")
         bits = [
-            f"Results for {sym} (“{title}”) were inconclusive under the tested "
-            f"{hyp_type} rules"
+            f"Results for {subject} were inconclusive under the tested {hyp_type} rules."
         ]
+        if lineage_note:
+            bits.append(lineage_note)
         if n_events is not None and mean_ex is not None:
-            bits.append(
-                f"Across {int(n_events)} historical events, mean excess return was "
-                f"{mean_ex:.2%}"
+            clause = (
+                f"Across {int(n_events)} historical events, descriptive mean excess "
+                f"return was {mean_ex:.2%}"
             )
             if ci_lo is not None and ci_hi is not None:
-                bits[-1] += f" (95% CI [{ci_lo:.2%}, {ci_hi:.2%}])"
-            bits[-1] += "."
-        if (
+                clause += f" (95% CI [{ci_lo:.2%}, {ci_hi:.2%}])"
+            elif not inference_ok:
+                clause += " (descriptive only; CI suppressed)"
+            bits.append(clause + ".")
+        if is_n is not None and float(is_n) <= 0:
+            bits.append(
+                "Discovery/in-sample had zero qualifying events, so the later period "
+                "is not treated as meaningful out-of-sample validation."
+            )
+        elif (
             is_ex is not None
             and oos_ex is not None
             and float(is_ex) > 0
@@ -212,22 +264,23 @@ def _learning_for_experiment(
         excess = grounded.get("event_mean_excess_return", grounded.get("excess_return"))
         n_events = grounded.get("event_count", grounded.get("n_trades"))
         statement = (
-            f"Under the tested conditions, the {hyp_type} hypothesis on {sym} "
-            f"(“{title}”) produced promising empirical results"
+            f"Under the tested conditions, {subject} produced promising empirical results"
             + (f" across {int(n_events)} events" if n_events is not None else "")
             + (f" with Sharpe {sharpe:.2f}" if sharpe is not None else "")
             + (f" and mean excess return {excess:.1%}" if excess is not None else "")
             + ". These findings apply only to the specific rules and sample tested "
             "and still require walk-forward confirmation."
         )
+        if lineage_note:
+            statement = lineage_note + " " + statement
     else:
         statement = (
-            f"The experiment on {sym} (“{title}”) completed without a clear "
-            "classification suitable for a research conclusion."
+            f"{subject[0].upper() + subject[1:] if subject else 'The experiment'} "
+            "completed without a clear classification suitable for a research conclusion."
         )
 
     return ResearchLearning(
-        symbol=symbol,
+        symbol=display_symbol,
         hypothesis_title=title,
         classification=status,
         statement=strip_identifiers(statement),
@@ -374,6 +427,20 @@ def synthesize_memory_learnings(
                 )
             )
     if weak:
+        if follow_ups > 0:
+            weak_action = (
+                f"{follow_ups} follow-up(s) were created to expand unresolved evidence "
+                "cross-sectionally rather than retesting a single symbol."
+            )
+        elif rejected > 0:
+            weak_action = (
+                f"{rejected} near-duplicate(s) were rejected (not re-expanded) because "
+                "an equivalent follow-up already exists or prior parameters were identical."
+            )
+        else:
+            weak_action = (
+                "No new cross-sectional expansion was created in this run for those matches."
+            )
         learnings.append(
             ResearchLearning(
                 symbol=None,
@@ -381,10 +448,13 @@ def synthesize_memory_learnings(
                 classification=EvaluationStatus.INSUFFICIENT_EVIDENCE,
                 statement=strip_identifiers(
                     f"Previous evidence remains inconclusive because {weak} matched "
-                    "prior experiment(s) contain too few qualifying events. "
-                    "Cross-sectional expansion was preferred over retesting a single symbol."
+                    f"prior experiment(s) contain too few qualifying events. {weak_action}"
                 ),
-                grounded_metrics={"weak_sample_matches": float(weak)},
+                grounded_metrics={
+                    "weak_sample_matches": float(weak),
+                    "follow_ups_created": float(follow_ups),
+                    "duplicate_rejected": float(rejected),
+                },
                 learning_kind=LearningKind.RESEARCH_MEMORY,
             )
         )
@@ -398,9 +468,11 @@ def synthesize_learnings(
     hyp_outcomes: dict[str, str | None],
     metrics_by_hid: dict[str, PerformanceMetrics | None] | None = None,
     memory_meta_by_hid: dict[str, dict] | None = None,
+    lineage_by_hid: dict[str, dict] | None = None,
 ) -> list[ResearchLearning]:
     """Build empirical + research-memory learnings from run state."""
     metrics_by_hid = metrics_by_hid or {}
+    lineage_by_hid = lineage_by_hid or {}
     learnings: list[ResearchLearning] = []
     for h in hypotheses:
         hid = str(h.hypothesis_id)
@@ -431,6 +503,7 @@ def synthesize_learnings(
                 report=report,
                 classification=classification,
                 metrics=metrics_by_hid.get(hid),
+                lineage=lineage_by_hid.get(hid),
             )
         )
     learnings.extend(synthesize_cross_experiment_patterns(learnings))
@@ -444,16 +517,27 @@ def synthesize_learnings(
     return learnings
 
 
-def duplicate_note(duplicate_count: int) -> str | None:
+def duplicate_note(duplicate_count: int, *, follow_ups_created: int = 0, duplicate_rejected: int = 0) -> str | None:
     if duplicate_count <= 0:
         return None
     noun = "hypothesis" if duplicate_count == 1 else "hypotheses"
     verb = "was" if duplicate_count == 1 else "were"
-    return (
-        f"{duplicate_count} proposed {noun} {verb} matched prior Research Memory entries. "
-        "Where prior evidence was unresolved, follow-up experiments were proposed rather "
-        "than silently skipping research."
-    )
+    parts = [
+        f"{duplicate_count} proposed {noun} {verb} matched prior Research Memory entries."
+    ]
+    if follow_ups_created > 0:
+        parts.append(
+            f"{follow_ups_created} follow-up experiment(s) were created where prior "
+            "evidence remained unresolved."
+        )
+    if duplicate_rejected > 0:
+        parts.append(
+            f"{duplicate_rejected} near-duplicate(s) were rejected without creating "
+            "another equivalent follow-up."
+        )
+    if follow_ups_created == 0 and duplicate_rejected == 0:
+        parts.append("No additional follow-ups were created from those matches.")
+    return " ".join(parts)
 
 
 def assert_no_raw_ids(text: str) -> bool:

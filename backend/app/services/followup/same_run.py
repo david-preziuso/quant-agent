@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -17,12 +18,53 @@ from app.schemas.domain import (
     ValidationStage,
 )
 from app.services.brief.recommendations import recommendation_from_row
+from app.services.experiment_equivalence import experiment_fingerprint, fingerprints_equivalent
 from app.services.followup import queue as queue_svc
 from app.services.followup.child_hypothesis import build_child_hypothesis_from_recommendation
 from app.services.followup.selection_runner import select_and_queue_followups
 from app.services.universe import get_universe_symbols
 
 logger = get_logger(__name__)
+
+
+async def _existing_fingerprints(
+    session: AsyncSession,
+    *,
+    research_run_id: UUID,
+) -> set[str]:
+    """Collect structural fingerprints already present for this run or pending globally."""
+    found: set[str] = set()
+    rows = (
+        await session.execute(
+            select(HypothesisRecord.payload).where(
+                HypothesisRecord.research_run_id == research_run_id
+            )
+        )
+    ).scalars().all()
+    for payload in rows:
+        if not isinstance(payload, dict):
+            continue
+        spec = payload.get("experiment_spec") or {}
+        fp = spec.get("experiment_fingerprint") if isinstance(spec, dict) else None
+        if fp:
+            found.add(str(fp))
+    # Also scan recommendations with pending/queued execution status
+    recs = (
+        await session.execute(select(ResearchRecommendation.payload))
+    ).scalars().all()
+    for payload in recs:
+        if not isinstance(payload, dict):
+            continue
+        spec = payload.get("experiment_spec") or {}
+        if not isinstance(spec, dict):
+            continue
+        fp = spec.get("experiment_fingerprint")
+        status = str(payload.get("execution_status") or "").upper()
+        if fp and status in {"", "PROPOSED", "QUEUED", "RUNNING", "PENDING"}:
+            found.add(str(fp))
+        elif fp and not status:
+            found.add(str(fp))
+    return found
 
 
 def experiment_spec_from_recommendation_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
@@ -75,7 +117,13 @@ def build_experiment_spec(
         "similarity_score": similarity,
         "unresolved_reason": unresolved_reason,
         "current_symbol": parent.asset_universe[0] if parent.asset_universe else None,
+        "origin_hypothesis_symbol": parent.asset_universe[0] if parent.asset_universe else None,
+        "matched_prior_symbol": prior_symbol,
         "asset_universe": assets,
+        "experiment_universe": assets,
+        "representative_asset": None if mode == ExperimentMode.EVENT_STUDY.value else (
+            parent.asset_universe[0] if parent.asset_universe else None
+        ),
         "signal_conditions": [c.model_dump(mode="json") for c in parent.signal_conditions],
         "holding_period": int(parent.holding_period),
         "horizons": horizons,
@@ -84,6 +132,16 @@ def build_experiment_spec(
         "follow_up_depth": int(parent.research_generation or 0) + 1,
         "expand_universe": expand_universe,
         "multi_horizon": multi_horizon,
+        "experiment_fingerprint": experiment_fingerprint(
+            follow_up_kind=follow_up_kind,
+            hypothesis_family=parent.hypothesis_type,
+            signal_conditions=[c.model_dump(mode="json") for c in parent.signal_conditions],
+            holding_period=parent.holding_period,
+            horizons=horizons,
+            expand_universe=expand_universe,
+            validation_stage=stage,
+            prior_hypothesis_id=prior_hypothesis_id,
+        ),
     }
 
 
@@ -122,8 +180,9 @@ async def materialize_same_run_followups(
 
     children: list[dict[str, Any]] = []
     queue_ids: list[str] = []
-    started = failed = 0
+    started = failed = skipped_duplicate = 0
     universe = get_universe_symbols()
+    known_fps = await _existing_fingerprints(session, research_run_id=research_run_id)
 
     for row in prioritized:
         try:
@@ -182,6 +241,26 @@ async def materialize_same_run_followups(
                     unresolved_reason=payload.get("unresolved_reason"),
                 )
 
+            fp = str(spec.get("experiment_fingerprint") or "")
+            if fp and any(fingerprints_equivalent(fp, existing) for existing in known_fps):
+                row.status = "DEFERRED"
+                rec.status = "DEFERRED"
+                rec.deferred_reason = "EQUIVALENT_FOLLOW_UP_EXISTS"
+                payload = dict(rec.payload or {})
+                payload["execution_status"] = "DUPLICATE"
+                payload["experiment_spec"] = spec
+                rec.payload = payload
+                await session.flush()
+                skipped_duplicate += 1
+                logger.info(
+                    "same_run_followup_skipped_duplicate_fingerprint",
+                    fingerprint=fp,
+                    queue_item_id=str(row.id),
+                )
+                continue
+            if fp:
+                known_fps.add(fp)
+
             if not child.signal_conditions:
                 await queue_svc.mark_failed(session, row, "Missing signal conditions")
                 failed += 1
@@ -199,14 +278,23 @@ async def materialize_same_run_followups(
             child_dump["selection_reason"] = rec.selection_reason or "SAME_RUN_AUTONOMOUS"
             child_dump["lineage"] = {
                 "current_hypothesis_id": str(parent.hypothesis_id),
-                "current_symbol": spec.get("current_symbol"),
+                "current_symbol": spec.get("current_symbol") or spec.get("origin_hypothesis_symbol"),
+                "origin_hypothesis_symbol": spec.get("origin_hypothesis_symbol")
+                or spec.get("current_symbol"),
                 "matched_prior_id": spec.get("prior_hypothesis_id"),
                 "matched_prior_title": spec.get("prior_title"),
-                "matched_prior_symbol": spec.get("prior_symbol"),
+                "matched_prior_symbol": spec.get("matched_prior_symbol")
+                or spec.get("prior_symbol"),
                 "prior_classification": spec.get("prior_classification"),
                 "similarity_score": spec.get("similarity_score"),
                 "unresolved_reason": spec.get("unresolved_reason"),
                 "follow_up_kind": spec.get("experiment_type"),
+                "experiment_universe": spec.get("experiment_universe")
+                or spec.get("asset_universe"),
+                "experiment_mode": spec.get("experiment_mode"),
+                "representative_asset": spec.get("representative_asset"),
+                "hypothesis_family": spec.get("hypothesis_family")
+                or parent.hypothesis_type.value,
             }
 
             session.add(
@@ -250,6 +338,7 @@ async def materialize_same_run_followups(
         research_run_id=str(research_run_id),
         started=started,
         failed=failed,
+        skipped_duplicate=skipped_duplicate,
         children=len(children),
     )
     return {
@@ -258,5 +347,6 @@ async def materialize_same_run_followups(
         "started": started,
         "failed": failed,
         "queued": started,
+        "skipped_duplicate": skipped_duplicate,
         "skipped_reason": None,
     }

@@ -301,12 +301,26 @@ class EvaluationCriticAgent:
             request.result.metrics,
             request.result,
         )
-        status = status_from_score(
-            score,
-            risk_flags=flags,
-            n_trades=request.result.metrics.n_trades,
-            metrics=request.result.metrics,
-        )
+        from app.services.evidence_gates import evaluate_evidence_gates
+        from app.services.signal_vs_strategy import signal_vs_strategy_assessment
+
+        gate_result = evaluate_evidence_gates(request.result.metrics)
+        status = gate_result.classification
+        score = gate_result.score
+        flags = list(dict.fromkeys([*flags, *gate_result.risk_flags]))
+        if gate_result.why:
+            weaknesses = _merge_unique(
+                weaknesses,
+                [f"Evidence gates: {gate_result.why}"],
+            )
+        svs = signal_vs_strategy_assessment(request.result.metrics)
+        if svs.get("interpretation"):
+            weaknesses = _merge_unique(weaknesses, [str(svs["interpretation"])])
+        if gate_result.unresolved_question:
+            next_steps = _merge_unique(
+                [gate_result.unresolved_question],
+                next_steps,
+            )
         used_llm = False
 
         if not force_fallback and llm_available():
@@ -335,6 +349,10 @@ class EvaluationCriticAgent:
             weaknesses=weaknesses,
             risk_flags=flags,
             recommended_next_steps=next_steps,
+            evidence_gates=[g.model_dump(mode="json") for g in gate_result.gates],
+            classification_why=gate_result.why,
+            unresolved_question=gate_result.unresolved_question,
+            evidence_gate_target=gate_result.evidence_gate_target,
         )
 
         logger.info(

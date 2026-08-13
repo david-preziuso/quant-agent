@@ -1,0 +1,112 @@
+"""Structural experiment equivalence for idempotent follow-ups."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+from uuid import UUID
+
+from app.schemas.domain import Hypothesis, HypothesisType
+
+
+PENDING_MEMORY_STATES = frozenset(
+    {
+        "FOLLOW_UP_CREATED",
+        "PROPOSED",
+        "QUEUED",
+        "RUNNING",
+        "PENDING",
+        "GENERATED",
+        "ADVANCED_TO_BACKTESTING",
+    }
+)
+
+COMPLETED_ZERO_EVENTS = "COMPLETED_ZERO_EVENTS"
+ZERO_EVENTS_AFTER_EXECUTION = "ZERO_EVENTS_AFTER_EXECUTION"
+
+
+def experiment_fingerprint(
+    *,
+    follow_up_kind: str | None,
+    hypothesis_family: str | HypothesisType,
+    signal_conditions: list[dict[str, Any]] | None,
+    holding_period: int | None,
+    horizons: list[int] | None,
+    expand_universe: bool,
+    validation_stage: str | None,
+    prior_hypothesis_id: str | UUID | None,
+) -> str:
+    """Stable structural fingerprint — not title-based."""
+    family = (
+        hypothesis_family.value
+        if isinstance(hypothesis_family, HypothesisType)
+        else str(hypothesis_family or "")
+    )
+    conds = signal_conditions or []
+    normalized = sorted(
+        [
+            {
+                "feature": c.get("feature"),
+                "operator": c.get("operator"),
+                "value": c.get("value"),
+                "value_high": c.get("value_high"),
+            }
+            for c in conds
+        ],
+        key=lambda x: json.dumps(x, sort_keys=True),
+    )
+    payload = {
+        "kind": follow_up_kind or "GENERIC",
+        "family": family,
+        "conditions": normalized,
+        "holding_period": int(holding_period or 0),
+        "horizons": sorted(int(h) for h in (horizons or [])),
+        "expand_universe": bool(expand_universe),
+        "validation_stage": validation_stage or "",
+        "prior": str(prior_hypothesis_id) if prior_hypothesis_id else "",
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def fingerprint_from_hypothesis(
+    hyp: Hypothesis,
+    *,
+    follow_up_kind: str | None = None,
+    expand_universe: bool = False,
+    validation_stage: str | None = None,
+    prior_hypothesis_id: str | UUID | None = None,
+    horizons: list[int] | None = None,
+) -> str:
+    return experiment_fingerprint(
+        follow_up_kind=follow_up_kind,
+        hypothesis_family=hyp.hypothesis_type,
+        signal_conditions=[c.model_dump(mode="json") for c in hyp.signal_conditions],
+        holding_period=hyp.holding_period,
+        horizons=horizons,
+        expand_universe=expand_universe,
+        validation_stage=validation_stage,
+        prior_hypothesis_id=prior_hypothesis_id,
+    )
+
+
+def fingerprints_equivalent(a: str | None, b: str | None) -> bool:
+    return bool(a) and bool(b) and a == b
+
+
+def is_pending_memory_state(classification: str | None) -> bool:
+    if not classification:
+        return False
+    return classification.upper() in PENDING_MEMORY_STATES
+
+
+def is_executed_zero_events(
+    *,
+    classification: str | None,
+    n_trades: int,
+    has_backtest: bool,
+) -> bool:
+    if classification == COMPLETED_ZERO_EVENTS or classification == ZERO_EVENTS_AFTER_EXECUTION:
+        return True
+    return has_backtest and n_trades == 0

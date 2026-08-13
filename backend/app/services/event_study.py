@@ -122,6 +122,7 @@ def generate_event_trades_for_symbol(
     side = entry_rules.side
     n = len(enriched)
     last_signal_i = -10**9
+    last_exit_date: date | None = None
 
     for i in range(n - 1):
         d = dates[i]
@@ -140,7 +141,11 @@ def generate_event_trades_for_symbol(
             break
         if backtest_end is not None and dates[entry_idx] > backtest_end:
             break
+        # Horizon-aware non-overlap: skip if entry is still inside prior holding window
+        if not allow_overlapping and last_exit_date is not None and dates[entry_idx] <= last_exit_date:
+            continue
 
+        max_exit: date | None = None
         for horizon in horizons:
             fwd = _forward_return(
                 enriched, dates, entry_idx, horizon, side, cost_frac
@@ -176,7 +181,11 @@ def generate_event_trades_for_symbol(
                     outcome=outcome,  # type: ignore[arg-type]
                 )
             )
+            if max_exit is None or exit_d > max_exit:
+                max_exit = exit_d
         last_signal_i = i
+        if not allow_overlapping and max_exit is not None:
+            last_exit_date = max_exit
     return trades
 
 
@@ -187,7 +196,7 @@ def bootstrap_mean_ci(
     alpha: float = 0.05,
     seed: int = 42,
 ) -> tuple[float | None, float | None]:
-    """Deterministic bootstrap percentile CI for the mean."""
+    """Deterministic bootstrap percentile CI for the mean (IID)."""
     if len(values) < 2:
         return None, None
     rng = np.random.default_rng(seed)
@@ -202,10 +211,105 @@ def bootstrap_mean_ci(
     return low, high
 
 
+def block_bootstrap_mean_ci(
+    values: list[float],
+    block_ids: list[str] | list[date],
+    *,
+    n_boot: int = 1000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> tuple[float | None, float | None]:
+    """
+    Deterministic date/block-clustered bootstrap CI.
+
+    Resamples entire blocks (e.g. signal dates) to respect temporal dependence.
+    """
+    if len(values) < 2 or len(values) != len(block_ids):
+        return bootstrap_mean_ci(values, n_boot=n_boot, alpha=alpha, seed=seed)
+    from collections import defaultdict
+
+    buckets: dict[str, list[float]] = defaultdict(list)
+    for v, b in zip(values, block_ids):
+        buckets[str(b)].append(float(v))
+    keys = list(buckets.keys())
+    if len(keys) < 2:
+        return bootstrap_mean_ci(values, n_boot=n_boot, alpha=alpha, seed=seed)
+    rng = np.random.default_rng(seed)
+    means = []
+    for _ in range(n_boot):
+        chosen = rng.choice(keys, size=len(keys), replace=True)
+        sample: list[float] = []
+        for k in chosen:
+            sample.extend(buckets[k])
+        if sample:
+            means.append(float(np.mean(sample)))
+    if not means:
+        return None, None
+    low = float(np.percentile(means, 100 * (alpha / 2)))
+    high = float(np.percentile(means, 100 * (1 - alpha / 2)))
+    return low, high
+
+
+def select_non_overlapping_trades(
+    trades: list[TradeRecord],
+) -> list[TradeRecord]:
+    """
+    Per-symbol, keep events whose holding windows do not overlap.
+
+    Prefer earlier signal_date; within a day prefer shorter horizon.
+    """
+    by_sym: dict[str, list[TradeRecord]] = {}
+    for t in trades:
+        by_sym.setdefault(t.symbol.upper(), []).append(t)
+    kept: list[TradeRecord] = []
+    for _sym, group in by_sym.items():
+        group = sorted(
+            group,
+            key=lambda t: (
+                t.signal_date or t.entry_date,
+                t.horizon_days or 0,
+                t.entry_date,
+            ),
+        )
+        last_exit: date | None = None
+        for t in group:
+            if last_exit is not None and t.entry_date <= last_exit:
+                continue
+            kept.append(t)
+            last_exit = t.exit_date
+    kept.sort(key=lambda t: (t.signal_date or t.entry_date, t.symbol, t.horizon_days or 0))
+    return kept
+
+
+def overlapping_same_symbol(trades: list[TradeRecord]) -> bool:
+    """True if any same-symbol pair has overlapping holding windows."""
+    by_sym: dict[str, list[TradeRecord]] = {}
+    for t in trades:
+        by_sym.setdefault(t.symbol.upper(), []).append(t)
+    for group in by_sym.values():
+        group = sorted(group, key=lambda t: t.entry_date)
+        for i in range(len(group)):
+            for j in range(i + 1, len(group)):
+                a, b = group[i], group[j]
+                if b.entry_date <= a.exit_date:
+                    return True
+                break
+    return False
+
+
+# Soft floor: below this, bootstrap/inferential CIs are suppressed.
+MIN_INDEPENDENT_FOR_INFERENCE = 10
+
+
+def inference_available(independent_event_count: int) -> bool:
+    return int(independent_event_count) >= MIN_INDEPENDENT_FOR_INFERENCE
+
+
 def aggregate_event_metrics(
     trades: list[TradeRecord],
     *,
     equity_curve_metrics: PerformanceMetrics | None = None,
+    use_block_bootstrap: bool = True,
 ) -> PerformanceMetrics:
     """
     Aggregate event-level results.
@@ -213,6 +317,10 @@ def aggregate_event_metrics(
     Distinguishes:
     - portfolio excess_return (from equity curve vs continuous BH) when provided
     - event_mean_excess_return (event-matched SPY windows)
+    - independent_event_* from non-overlapping same-symbol subset
+
+    Confidence intervals are omitted when independent events are below
+    MIN_INDEPENDENT_FOR_INFERENCE; descriptive means are still reported.
     """
     base = equity_curve_metrics or PerformanceMetrics(
         total_return=0.0,
@@ -234,6 +342,11 @@ def aggregate_event_metrics(
         for t in trades
         if t.excess_return_pct is not None and np.isfinite(t.excess_return_pct)
     ]
+    block_ids = [
+        (t.signal_date or t.entry_date)
+        for t in trades
+        if t.excess_return_pct is not None and np.isfinite(t.excess_return_pct)
+    ]
     assets = {t.symbol.upper() for t in trades}
     n = len(trades)
     wins = sum(1 for r in rets if r > 0)
@@ -243,7 +356,34 @@ def aggregate_event_metrics(
     std_ret = float(np.std(rets, ddof=0)) if len(rets) > 1 else 0.0
     mean_ex = float(np.mean(excesses)) if excesses else None
     median_ex = float(np.median(excesses)) if excesses else None
-    ci_low, ci_high = bootstrap_mean_ci(excesses) if excesses else (None, None)
+
+    indep = select_non_overlapping_trades(trades)
+    indep_excesses = [
+        float(t.excess_return_pct)
+        for t in indep
+        if t.excess_return_pct is not None and np.isfinite(t.excess_return_pct)
+    ]
+    indep_blocks = [
+        (t.signal_date or t.entry_date)
+        for t in indep
+        if t.excess_return_pct is not None and np.isfinite(t.excess_return_pct)
+    ]
+    indep_mean = float(np.mean(indep_excesses)) if indep_excesses else None
+    can_infer = inference_available(len(indep))
+
+    if can_infer:
+        if use_block_bootstrap and excesses and block_ids:
+            ci_low, ci_high = block_bootstrap_mean_ci(excesses, block_ids)
+        else:
+            ci_low, ci_high = bootstrap_mean_ci(excesses) if excesses else (None, None)
+        if use_block_bootstrap and indep_excesses and indep_blocks:
+            indep_ci_lo, indep_ci_hi = block_bootstrap_mean_ci(indep_excesses, indep_blocks)
+        else:
+            indep_ci_lo, indep_ci_hi = (
+                bootstrap_mean_ci(indep_excesses) if indep_excesses else (None, None)
+            )
+    else:
+        ci_low = ci_high = indep_ci_lo = indep_ci_hi = None
 
     event_sharpe = 0.0
     if excesses and len(excesses) > 1:
@@ -266,6 +406,11 @@ def aggregate_event_metrics(
             "event_return_std": std_ret,
             "event_excess_ci_low": ci_low,
             "event_excess_ci_high": ci_high,
+            "independent_event_count": len(indep),
+            "independent_event_mean_excess": indep_mean,
+            "independent_event_excess_ci_low": indep_ci_lo,
+            "independent_event_excess_ci_high": indep_ci_hi,
+            "statistical_inference_available": can_infer,
         }
     )
 

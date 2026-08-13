@@ -139,6 +139,42 @@ def decide_near_duplicate_action(
             disposition="DUPLICATE_REJECTED",
         )
 
+    # Pending / unexecuted follow-ups are NOT evidence — reuse, do not recurse.
+    from app.services.experiment_equivalence import (
+        COMPLETED_ZERO_EVENTS,
+        ZERO_EVENTS_AFTER_EXECUTION,
+        is_executed_zero_events,
+        is_pending_memory_state,
+    )
+    from app.services.experiment_lineage import cross_sectional_title
+
+    prior_class = (prior.classification or "").upper()
+    if is_pending_memory_state(prior_class):
+        return MemoryFollowUpDecision(
+            action=MemoryAction.DUPLICATE_REJECT,
+            reason=(
+                f"{lineage_note} Matched prior is still pending/unexecuted "
+                f"({prior.classification}). Reusing the existing follow-up lifecycle "
+                "instead of creating another equivalent follow-up."
+            ),
+            unresolved_reason="Prior follow-up exists but has not been executed yet.",
+            disposition="DUPLICATE",
+            follow_up_kind=None,
+        )
+
+    if is_executed_zero_events(
+        classification=prior_class,
+        n_trades=n,
+        has_backtest=prior_class
+        in {COMPLETED_ZERO_EVENTS, ZERO_EVENTS_AFTER_EXECUTION, "INSUFFICIENT_EVIDENCE"}
+        or ("ZERO_TRADES" in prior.risk_flags and n <= 0),
+    ) and prior_class in {
+        COMPLETED_ZERO_EVENTS,
+        ZERO_EVENTS_AFTER_EXECUTION,
+    }:
+        # Genuine zero-event execution — may expand once, but fingerprint prevents dupes.
+        pass
+
     # REJECTED: do not blindly rerun identical work
     if status == EvaluationStatus.REJECTED:
         if _materially_different(candidate, prior):
@@ -208,7 +244,13 @@ def decide_near_duplicate_action(
                 "— expanding cross-sectionally across the supported asset universe."
             ),
             follow_up_kind="EXPAND_CROSS_SECTION",
-            title=f"Cross-sectional expansion of {hyp_type} after weak sample",
+            title=cross_sectional_title(
+                hyp_type=candidate.hypothesis_type.value,
+                origin_symbol=sym if sym != "the asset" else None,
+                matched_prior_symbol=(
+                    prior.asset_universe[0] if prior.asset_universe else None
+                ),
+            ),
             research_question=(
                 f"Across the current asset universe, how many qualifying events match the "
                 f"prior {hyp_type} filters (from “{prior.title}”), and what are the "
@@ -239,7 +281,7 @@ def decide_near_duplicate_action(
                     "excess-return evaluation."
                 ),
                 follow_up_kind="EVENT_MATCHED_BENCHMARK",
-                title=f"Event-matched SPY excess for {sym} {hyp_type}",
+                title=f"Event-matched SPY excess for {hyp_type} (origin {sym})",
                 research_question=(
                     f"When each signal's holding window is paired with SPY over the exact "
                     f"same dates, does “{prior.title}” retain positive mean excess return?"
@@ -253,10 +295,52 @@ def decide_near_duplicate_action(
                 priority=OpportunityPriority.HIGH,
                 disposition="FOLLOW_UP_CREATED",
             )
-        if _has_weak_sample(prior):
-            # Handled above, but keep as safety
-            pass
-        # Parameter sensitivity / regime
+        if "SIGNAL_POSITIVE_STRATEGY_WEAK" in prior.risk_flags:
+            return MemoryFollowUpDecision(
+                action=MemoryAction.FOLLOW_UP,
+                reason=(
+                    f"{lineage_note} Event-level edge did not translate into portfolio excess "
+                    "— proposing turnover/overlap/exposure attribution."
+                ),
+                follow_up_kind="STRATEGY_ATTRIBUTION",
+                title=f"Signal-vs-strategy attribution for {hyp_type}",
+                research_question=(
+                    "Why does positive event excess fail to produce positive portfolio excess "
+                    "(turnover, overlap, exposure, or costs)?"
+                ),
+                proposed_change=(
+                    "Analyze independent vs overlapping events, turnover, and cost scenarios "
+                    "without optimizing for profitability."
+                ),
+                rationale=lineage_note,
+                unresolved_reason="Signal-positive / strategy-weak divergence.",
+                priority=OpportunityPriority.HIGH,
+                disposition="FOLLOW_UP_CREATED",
+            )
+        if "OOS_WEAKENED" in prior.risk_flags or any(
+            "out-of-sample" in (w or "").lower() or "oos" in (w or "").lower()
+            for w in prior.weaknesses
+        ):
+            return MemoryFollowUpDecision(
+                action=MemoryAction.FOLLOW_UP,
+                reason=(
+                    f"{lineage_note} IS/OOS divergence detected — proposing regime attribution."
+                ),
+                follow_up_kind="REGIME_ATTRIBUTION",
+                title=f"Regime attribution for {hyp_type}",
+                research_question=(
+                    "Why does the effect appear in the validation period but not discovery "
+                    "(volatility / trend regime)?"
+                ),
+                proposed_change=(
+                    "Partition events by high vs low realized volatility regimes using only "
+                    "features known as-of each signal date; compare event excess by regime."
+                ),
+                rationale=lineage_note,
+                unresolved_reason="Chronological periods disagree on effect direction.",
+                priority=OpportunityPriority.HIGH,
+                disposition="FOLLOW_UP_CREATED",
+            )
         return MemoryFollowUpDecision(
             action=MemoryAction.FOLLOW_UP,
             reason=(
@@ -264,7 +348,7 @@ def decide_near_duplicate_action(
                 "that targets the recorded weakness / parameter sensitivity."
             ),
             follow_up_kind="PARAMETER_SENSITIVITY",
-            title=f"Parameter sensitivity for {sym} {hyp_type}",
+            title=f"Parameter sensitivity for {hyp_type} (origin {sym})",
             research_question=(
                 f"How sensitive are results for “{prior.title}” to small changes in "
                 "entry thresholds and holding period?"
@@ -288,28 +372,15 @@ def decide_near_duplicate_action(
             disposition="FOLLOW_UP_CREATED",
         )
 
-    # Unknown / missing classification — treat as needs more evidence
+    # Unknown classification with no evaluation — do NOT invent another expand follow-up
     return MemoryFollowUpDecision(
-        action=MemoryAction.FOLLOW_UP,
+        action=MemoryAction.DUPLICATE_REJECT,
         reason=(
-            f"{lineage_note} Prior classification missing or inconclusive — proposing "
-            "an expanded evidence-gathering follow-up."
+            f"{lineage_note} Prior classification missing or not an evaluated experiment — "
+            "not generating a speculative follow-up."
         ),
-        follow_up_kind="EXPAND_CROSS_SECTION",
-        title=f"Evidence expansion for {sym} {hyp_type}",
-        research_question=(
-            f"Can additional qualifying events across the asset universe resolve the "
-            f"inconclusive prior experiment “{prior.title}”?"
-        ),
-        proposed_change=(
-            "Expand cross-sectionally across the configured universe and evaluate "
-            "event-matched multi-horizon excess returns vs SPY."
-        ),
-        rationale=lineage_note,
         unresolved_reason="Prior experiment lacks a conclusive evaluation.",
-        expand_universe=True,
-        multi_horizon=True,
-        disposition="FOLLOW_UP_CREATED",
+        disposition="DUPLICATE_REJECTED",
     )
 
 
