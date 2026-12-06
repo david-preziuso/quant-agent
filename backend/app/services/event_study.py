@@ -214,11 +214,14 @@ def bootstrap_mean_ci(
         return None, None
     rng = np.random.default_rng(seed)
     arr = np.asarray(values, dtype=float)
-    means = []
     n = len(arr)
-    for _ in range(n_boot):
-        sample = rng.choice(arr, size=n, replace=True)
-        means.append(float(np.mean(sample)))
+    means = np.empty(n_boot)
+    # Chunk to bound memory for large samples.
+    chunk = max(1, min(n_boot, 2_000_000 // max(n, 1)))
+    for s in range(0, n_boot, chunk):
+        k = min(chunk, n_boot - s)
+        idx = rng.integers(0, n, size=(k, n))
+        means[s : s + k] = arr[idx].mean(axis=1)
     low = float(np.percentile(means, 100 * (alpha / 2)))
     high = float(np.percentile(means, 100 * (1 - alpha / 2)))
     return low, high
@@ -236,28 +239,30 @@ def block_bootstrap_mean_ci(
     Deterministic date/block-clustered bootstrap CI.
 
     Resamples entire blocks (e.g. signal dates) to respect temporal dependence.
+    The resampled mean is sum(block sums) / sum(block sizes), identical to the
+    mean of the concatenated resampled blocks, computed without building lists.
     """
     if len(values) < 2 or len(values) != len(block_ids):
         return bootstrap_mean_ci(values, n_boot=n_boot, alpha=alpha, seed=seed)
-    from collections import defaultdict
-
-    buckets: dict[str, list[float]] = defaultdict(list)
+    sums: dict[str, float] = {}
+    counts: dict[str, int] = {}
     for v, b in zip(values, block_ids):
-        buckets[str(b)].append(float(v))
-    keys = list(buckets.keys())
+        k = str(b)
+        sums[k] = sums.get(k, 0.0) + float(v)
+        counts[k] = counts.get(k, 0) + 1
+    keys = list(sums.keys())
     if len(keys) < 2:
         return bootstrap_mean_ci(values, n_boot=n_boot, alpha=alpha, seed=seed)
+    block_sum = np.array([sums[k] for k in keys])
+    block_n = np.array([counts[k] for k in keys], dtype=float)
+    m = len(keys)
     rng = np.random.default_rng(seed)
-    means = []
-    for _ in range(n_boot):
-        chosen = rng.choice(keys, size=len(keys), replace=True)
-        sample: list[float] = []
-        for k in chosen:
-            sample.extend(buckets[k])
-        if sample:
-            means.append(float(np.mean(sample)))
-    if not means:
-        return None, None
+    means = np.empty(n_boot)
+    chunk = max(1, min(n_boot, 2_000_000 // m))
+    for s in range(0, n_boot, chunk):
+        k = min(chunk, n_boot - s)
+        idx = rng.integers(0, m, size=(k, m))
+        means[s : s + k] = block_sum[idx].sum(axis=1) / block_n[idx].sum(axis=1)
     low = float(np.percentile(means, 100 * (alpha / 2)))
     high = float(np.percentile(means, 100 * (1 - alpha / 2)))
     return low, high

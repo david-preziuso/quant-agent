@@ -328,11 +328,21 @@ def build_equity_curve(
     curve: list[EquityPoint] = []
     prev_bench_close: float | None = None
 
+    # Index trades by the curve days they are open, so each day only visits
+    # its open positions (O(total holding days), not O(days x trades)).
+    active: dict[date, list[TradeRecord]] = {}
+    if trades:
+        import bisect
+
+        for trade in trades:
+            lo = bisect.bisect_left(dates, trade.entry_date)
+            hi = bisect.bisect_right(dates, trade.exit_date)
+            for k in range(lo, hi):
+                active.setdefault(dates[k], []).append(trade)
+
     for d in dates:
         pos_returns: list[float] = []
-        for trade in trades:
-            if d < trade.entry_date or d > trade.exit_date:
-                continue
+        for trade in active.get(d, ()):
             sym = trade.symbol.upper()
             frame = normalized.get(sym)
             if frame is None:

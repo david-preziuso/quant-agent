@@ -55,7 +55,7 @@ def _load_prompt(hypothesis_json: str, default_lookback_years: int) -> tuple[str
 def hypothesis_to_plan(
     hypothesis: Hypothesis,
     *,
-    default_lookback_years: int = 3,
+    default_lookback_years: int = 15,
     as_of: date | None = None,
     experiment_spec: dict | None = None,
 ) -> ResearchPlan:
