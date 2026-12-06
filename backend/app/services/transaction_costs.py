@@ -25,35 +25,66 @@ def apply_transaction_cost_scenarios(
     trades: list[TradeRecord],
     *,
     scenarios_bps: tuple[float, ...] = DEFAULT_BPS_SCENARIOS,
+    scenario_metrics: dict[float, PerformanceMetrics] | None = None,
+    applied_bps_per_side: float = 0.0,
 ) -> PerformanceMetrics:
+    """Attach gross and per-scenario net return / excess / Sharpe.
+
+    ``metrics`` is already net of ``applied_bps_per_side`` (the plan's cost).
+
+    Preferred path: ``scenario_metrics`` maps bps-per-side (including ``0.0``
+    for gross) to metrics from re-marking the same equity curve at that cost,
+    which respects position weights and gives exact Sharpe.
+
+    Fallback (no curve): add back the applied cost, then subtract each
+    scenario's cost with the unit-notional approximation.
+    """
+    if scenario_metrics and 0.0 in scenario_metrics and all(
+        b in scenario_metrics for b in scenarios_bps
+    ):
+        gross_m = scenario_metrics[0.0]
+        updates: dict[str, float | None] = {
+            "gross_return": float(gross_m.total_return),
+            "gross_excess_return": float(gross_m.excess_return),
+            "gross_sharpe": float(gross_m.sharpe),
+        }
+        for bps in scenarios_bps:
+            tag = f"{int(bps)}bps"
+            m = scenario_metrics[bps]
+            updates[f"net_return_{tag}"] = float(m.total_return)
+            updates[f"net_excess_return_{tag}"] = float(m.excess_return)
+            updates[f"net_sharpe_{tag}"] = float(m.sharpe)
+            if int(bps) == 5:
+                updates["estimated_transaction_cost_5bps"] = float(
+                    gross_m.total_return - m.total_return
+                )
+        return metrics.model_copy(update=updates)
+
     n = len(trades) if trades else int(metrics.n_trades or 0)
-    updates: dict[str, float | None] = {
-        "gross_return": float(metrics.total_return),
-        "gross_excess_return": float(metrics.excess_return),
+    applied = estimate_round_trip_cost_frac(n, applied_bps_per_side)
+    gross_ret = float(metrics.total_return) + applied
+    gross_ex = float(metrics.excess_return) + applied
+    updates = {
+        "gross_return": gross_ret,
+        "gross_excess_return": gross_ex,
         "gross_sharpe": float(metrics.sharpe),
     }
     if n <= 0:
         updates["estimated_transaction_cost_5bps"] = 0.0
         for bps in scenarios_bps:
             tag = f"{int(bps)}bps"
-            updates[f"net_return_{tag}"] = float(metrics.total_return)
-            updates[f"net_excess_return_{tag}"] = float(metrics.excess_return)
+            updates[f"net_return_{tag}"] = gross_ret
+            updates[f"net_excess_return_{tag}"] = gross_ex
             updates[f"net_sharpe_{tag}"] = float(metrics.sharpe)
         return metrics.model_copy(update=updates)
 
     for bps in scenarios_bps:
         tag = f"{int(bps)}bps"
         cost = estimate_round_trip_cost_frac(n, bps)
-        net_ret = float(metrics.total_return) - cost
-        net_ex = float(metrics.excess_return) - cost
-        if metrics.total_return > 1e-12:
-            scale = max(0.0, net_ret / metrics.total_return)
-            net_sharpe = float(metrics.sharpe) * scale
-        else:
-            net_sharpe = float(metrics.sharpe)
-        updates[f"net_return_{tag}"] = net_ret
-        updates[f"net_excess_return_{tag}"] = net_ex
-        updates[f"net_sharpe_{tag}"] = net_sharpe
+        updates[f"net_return_{tag}"] = gross_ret - cost
+        updates[f"net_excess_return_{tag}"] = gross_ex - cost
+        # Sharpe cannot be re-derived without the curve; leave unscaled.
+        updates[f"net_sharpe_{tag}"] = None
         if int(bps) == 5:
             updates["estimated_transaction_cost_5bps"] = cost
 

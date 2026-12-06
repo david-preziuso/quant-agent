@@ -75,6 +75,18 @@ def _entry_price(frame: pd.DataFrame, idx: int) -> float | None:
     return None
 
 
+def side_gross_return(side: str, entry_px: float, exit_px: float) -> float:
+    """Unlevered gross return for a unit-notional position.
+
+    A short sold at ``entry_px`` and covered at ``exit_px`` earns
+    ``1 - exit/entry`` (not ``entry/exit - 1``, which overstates gains and
+    understates losses).
+    """
+    if side == "LONG":
+        return exit_px / entry_px - 1.0
+    return 1.0 - exit_px / entry_px
+
+
 def _as_date(value: Any) -> date:
     if isinstance(value, date) and not isinstance(value, pd.Timestamp):
         return value
@@ -195,10 +207,7 @@ def generate_trades_for_symbol(
                         exit_px = entry_px * (1.0 - exit_rules.take_profit_pct)
                         break
 
-        if side == "LONG":
-            gross = exit_px / entry_px - 1.0
-        else:
-            gross = entry_px / exit_px - 1.0
+        gross = side_gross_return(side, entry_px, exit_px)
         # Round-trip costs: entry + exit
         net = gross - 2.0 * cost_frac
 
@@ -222,7 +231,7 @@ def generate_trades_for_symbol(
 
 def _position_daily_return(
     frame: pd.DataFrame,
-    dates: list[date],
+    date_to_idx: dict[date, int],
     trade: TradeRecord,
     day: date,
     cost_bps: float,
@@ -230,7 +239,6 @@ def _position_daily_return(
     """Mark-to-market daily return for an open trade on `day`."""
     if day < trade.entry_date or day > trade.exit_date:
         return None
-    date_to_idx = {d: i for i, d in enumerate(dates)}
     if day not in date_to_idx:
         return None
     idx = date_to_idx[day]
@@ -239,8 +247,9 @@ def _position_daily_return(
     side_sign = 1.0 if trade.side == "LONG" else -1.0
 
     if trade.entry_date == trade.exit_date == day:
-        # Single-day hold: use trade net return (already cost-adjusted)
-        return trade.return_pct
+        # Single-day hold: entry price to exit price, both sides' costs.
+        # Computed from prices so cost scenarios can re-mark the curve.
+        return side_gross_return(trade.side, trade.entry_price, trade.exit_price) - 2.0 * cost_frac
 
     if day == trade.entry_date:
         # From entry price (open) to close; deduct entry cost
@@ -309,8 +318,9 @@ def build_equity_curve(
         return []
 
     # Precompute date lists per symbol
-    sym_dates: dict[str, list[date]] = {
-        sym: [ts.date() for ts in frame.index] for sym, frame in normalized.items()
+    sym_dates: dict[str, dict[date, int]] = {
+        sym: {ts.date(): i for i, ts in enumerate(frame.index)}
+        for sym, frame in normalized.items()
     }
 
     equity = 1.0
@@ -321,6 +331,8 @@ def build_equity_curve(
     for d in dates:
         pos_returns: list[float] = []
         for trade in trades:
+            if d < trade.entry_date or d > trade.exit_date:
+                continue
             sym = trade.symbol.upper()
             frame = normalized.get(sym)
             if frame is None:
