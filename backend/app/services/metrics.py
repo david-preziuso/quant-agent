@@ -75,8 +75,13 @@ def compute_performance_metrics(
     mean_ret = float(daily_ret.mean()) if len(daily_ret) else 0.0
     sharpe = _safe_div(mean_ret * periods_per_year, vol) if vol else 0.0
 
-    downside = daily_ret[daily_ret < 0]
-    downside_std = float(downside.std(ddof=0) * math.sqrt(periods_per_year)) if len(downside) else 0.0
+    # Downside deviation vs a 0% target, averaged over ALL periods
+    # (not the std of losing days around their own mean).
+    if len(daily_ret):
+        downside_dev = float(np.sqrt(np.mean(np.minimum(daily_ret.to_numpy(), 0.0) ** 2)))
+    else:
+        downside_dev = 0.0
+    downside_std = downside_dev * math.sqrt(periods_per_year)
     sortino = _safe_div(mean_ret * periods_per_year, downside_std) if downside_std else 0.0
 
     trade_returns = [t.return_pct for t in trades]

@@ -7,7 +7,12 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from app.agents.backtesting.engine import _as_date, _entry_price, evaluate_rules
+from app.agents.backtesting.engine import (
+    _as_date,
+    _entry_price,
+    evaluate_rules,
+    side_gross_return,
+)
 from app.schemas.domain import (
     EntryRules,
     ExitRules,
@@ -60,12 +65,20 @@ def _forward_return(
     exit_px = float(enriched.iloc[exit_idx]["close"])
     if exit_px <= 0 or np.isnan(exit_px):
         return None
-    if side == "LONG":
-        gross = exit_px / entry_px - 1.0
-    else:
-        gross = entry_px / exit_px - 1.0
-    net = gross - 2.0 * cost_frac
+    net = side_gross_return(side, float(entry_px), exit_px) - 2.0 * cost_frac
     return dates[entry_idx], dates[exit_idx], float(entry_px), float(exit_px), float(net)
+
+
+def _prepare_benchmark(benchmark_frame: pd.DataFrame) -> pd.DataFrame:
+    """Sorted, DatetimeIndex'd copy; no-op if already prepared."""
+    if (
+        isinstance(benchmark_frame.index, pd.DatetimeIndex)
+        and benchmark_frame.index.is_monotonic_increasing
+    ):
+        return benchmark_frame
+    bf = benchmark_frame.sort_index().copy()
+    bf.index = pd.DatetimeIndex(pd.to_datetime(bf.index))
+    return bf
 
 
 def benchmark_return_over_window(
@@ -76,10 +89,8 @@ def benchmark_return_over_window(
     """SPY (or bench) close-to-close return over the exact trade window."""
     if benchmark_frame is None or benchmark_frame.empty:
         return None
-    bf = enrich_ohlcv(benchmark_frame).sort_index()
-    idx = pd.DatetimeIndex(pd.to_datetime(bf.index))
-    bf = bf.copy()
-    bf.index = idx
+    bf = _prepare_benchmark(benchmark_frame)
+    idx = bf.index
     entry_ts = pd.Timestamp(entry_date)
     exit_ts = pd.Timestamp(exit_date)
     entry_pos = idx.searchsorted(entry_ts, side="left")
@@ -117,6 +128,8 @@ def generate_event_trades_for_symbol(
         return []
     enriched = enrich_ohlcv(frame).sort_index()
     dates = [_as_date(d) for d in enriched.index]
+    if benchmark_frame is not None and not benchmark_frame.empty:
+        benchmark_frame = _prepare_benchmark(benchmark_frame)
     trades: list[TradeRecord] = []
     cost_frac = transaction_cost_bps / 10_000.0
     side = entry_rules.side
@@ -420,6 +433,8 @@ def attach_event_matched_excess(
     benchmark_frame: pd.DataFrame | None,
 ) -> list[TradeRecord]:
     """Enrich existing portfolio trades with event-matched benchmark excess."""
+    if benchmark_frame is not None and not benchmark_frame.empty:
+        benchmark_frame = _prepare_benchmark(benchmark_frame)
     enriched: list[TradeRecord] = []
     for t in trades:
         if t.benchmark_return_pct is not None and t.excess_return_pct is not None:

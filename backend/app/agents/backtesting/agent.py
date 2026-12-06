@@ -15,6 +15,25 @@ from app.services.market_data import Downloader, ingest_universe
 logger = get_logger(__name__)
 
 
+def _cost_scenario_metrics(plan, asset_bars, curve_trades, benchmark_frame):
+    """Re-mark the portfolio curve at 0 bps (gross) and each scenario cost."""
+    from app.agents.backtesting.engine import build_equity_curve
+    from app.services.transaction_costs import DEFAULT_BPS_SCENARIOS
+
+    out = {}
+    for bps in (0.0, *DEFAULT_BPS_SCENARIOS):
+        curve = build_equity_curve(
+            asset_bars,
+            curve_trades,
+            benchmark_frame=benchmark_frame,
+            backtest_start=plan.backtest_start,
+            backtest_end=plan.backtest_end,
+            transaction_cost_bps=bps,
+        )
+        out[float(bps)] = backtest_result_metrics(curve_trades, curve)
+    return out
+
+
 class BacktestingAgent:
     """Load market data, run the deterministic backtester, optionally persist."""
 
@@ -77,6 +96,22 @@ class BacktestingAgent:
 
             working_plan = apply_three_period_to_plan(working_plan)
 
+        # Never execute over the final holdout unless this run IS the holdout
+        # evaluation: otherwise its trades leak into the headline metrics and
+        # gates while the result is labelled "UNTOUCHED".
+        exposure = working_plan.period_exposure or {}
+        hold_start_raw = exposure.get("finalHoldoutStart")
+        if (
+            hold_start_raw
+            and working_plan.validation_stage != ValidationStage.FINAL_HOLDOUT
+        ):
+            from datetime import date as _date
+            from datetime import timedelta as _td
+
+            exec_end = _date.fromisoformat(str(hold_start_raw)) - _td(days=1)
+            if exec_end < working_plan.backtest_end:
+                working_plan = working_plan.model_copy(update={"backtest_end": exec_end})
+
         if use_event_study:
             bt_start = working_plan.backtest_start
             if (
@@ -109,12 +144,14 @@ class BacktestingAgent:
             if equity_curve:
                 base = backtest_result_metrics(_pf_trades, equity_curve)
                 metrics = aggregate_event_metrics(trades, equity_curve_metrics=base)
+            curve_trades = _pf_trades
         else:
             trades, equity_curve = run_backtest(
                 working_plan,
                 asset_bars,
                 benchmark_frame=benchmark_frame,
             )
+            curve_trades = trades
             trades = attach_event_matched_excess(trades, benchmark_frame)
             base = backtest_result_metrics(trades, equity_curve)
             metrics = aggregate_event_metrics(trades, equity_curve_metrics=base)
@@ -158,7 +195,6 @@ class BacktestingAgent:
             )
 
         # Final holdout slice when three-period exposure is present
-        exposure = working_plan.period_exposure or {}
         hold_start = exposure.get("finalHoldoutStart")
         hold_end = exposure.get("finalHoldoutEnd")
         if hold_start and hold_end:
@@ -200,7 +236,17 @@ class BacktestingAgent:
         from app.services.transaction_costs import apply_transaction_cost_scenarios
         from app.services.signal_vs_strategy import signal_vs_strategy_assessment
 
-        metrics = apply_transaction_cost_scenarios(metrics, trades)
+        scenario_metrics = None
+        if equity_curve:
+            scenario_metrics = _cost_scenario_metrics(
+                working_plan, asset_bars, curve_trades, benchmark_frame
+            )
+        metrics = apply_transaction_cost_scenarios(
+            metrics,
+            trades,
+            scenario_metrics=scenario_metrics,
+            applied_bps_per_side=working_plan.transaction_cost_bps,
+        )
         svs = signal_vs_strategy_assessment(metrics)
         if svs.get("flag"):
             metrics = metrics.model_copy(
