@@ -7,7 +7,7 @@ from typing import Callable
 
 import pandas as pd
 import yfinance as yf
-from sqlalchemy import select
+from sqlalchemy import delete, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import MarketBar, Symbol
@@ -37,9 +37,11 @@ def fetch_ohlcv(
     lookback_days: int = 252,
     as_of: date | None = None,
     downloader: Downloader | None = None,
+    start: date | None = None,
 ) -> dict[str, pd.DataFrame]:
     """
-    Fetch daily OHLCV for symbols.
+    Fetch daily OHLCV for symbols (from ``start`` if given, else from a
+    calendar window derived from ``lookback_days``).
 
     Returns mapping ticker -> DataFrame with columns:
     open, high, low, close, volume, adj_close (index: trade_date as date).
@@ -49,7 +51,8 @@ def fetch_ohlcv(
 
     end = as_of or date.today()
     # Extra calendar days for weekends/holidays + rolling windows
-    start = end - timedelta(days=int(lookback_days * 1.7) + 30)
+    if start is None:
+        start = _window_start(end, lookback_days)
     download = downloader or _default_download
 
     raw = download([s.upper() for s in symbols], start.isoformat(), (end + timedelta(days=1)).isoformat())
@@ -119,11 +122,101 @@ async def ensure_symbols(session: AsyncSession, tickers: list[str]) -> dict[str,
     return result
 
 
+def _window_start(end: date, lookback_days: int) -> date:
+    """Calendar start covering ``lookback_days`` trading days plus slack."""
+    return end - timedelta(days=int(lookback_days * 1.7) + 30)
+
+
+# --------------------------------------------------------------------------
+# Trading calendar helpers
+# --------------------------------------------------------------------------
+
+# Allow the provider a little time after the close to publish the daily bar.
+_PUBLISH_DELAY = timedelta(minutes=20)
+
+
+def _session_closes(start: date, end: date) -> list[tuple[date, datetime]]:
+    """NYSE sessions in [start, end] as (date, close time UTC)."""
+    try:
+        import pandas_market_calendars as mcal
+
+        sched = mcal.get_calendar("NYSE").schedule(start_date=start, end_date=end)
+        return [
+            (ts.date(), close.to_pydatetime().astimezone(timezone.utc))
+            for ts, close in zip(sched.index, sched["market_close"])
+        ]
+    except Exception:  # pragma: no cover - calendar lib unavailable/failing
+        from zoneinfo import ZoneInfo
+
+        et = ZoneInfo("America/New_York")
+        out = []
+        for d in pd.bdate_range(start, end):
+            close = datetime(d.year, d.month, d.day, 16, 0, tzinfo=et)
+            out.append((d.date(), close.astimezone(timezone.utc)))
+        return out
+
+
+def _last_completed_session(end: date, now: datetime) -> tuple[date, datetime] | None:
+    """Latest session on or before ``end`` whose bar should be published by ``now``."""
+    sessions = _session_closes(end - timedelta(days=14), end)
+    done = [(d, c) for d, c in sessions if c + _PUBLISH_DELAY <= now]
+    return done[-1] if done else None
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+# --------------------------------------------------------------------------
+# Persistence
+# --------------------------------------------------------------------------
+
+
+def _bar_rows(symbol_id, frame: pd.DataFrame) -> list[dict]:
+    rows = []
+    for trade_date, row in frame.iterrows():
+        td = trade_date if isinstance(trade_date, date) else pd.Timestamp(trade_date).date()
+        adj = row.get("adj_close")
+        rows.append(
+            {
+                "symbol_id": symbol_id,
+                "trade_date": td,
+                "open": float(row["open"]),
+                "high": float(row["high"]),
+                "low": float(row["low"]),
+                "close": float(row["close"]),
+                "volume": float(row["volume"]),
+                "adj_close": float(adj) if adj is not None and pd.notna(adj) else None,
+            }
+        )
+    return rows
+
+
+async def _replace_bars(
+    session: AsyncSession,
+    symbol: Symbol,
+    frame: pd.DataFrame,
+    *,
+    from_date: date | None,
+) -> int:
+    """Delete this symbol's bars on/after ``from_date`` (all if None), insert ``frame``."""
+    stmt = delete(MarketBar).where(MarketBar.symbol_id == symbol.id)
+    if from_date is not None:
+        stmt = stmt.where(MarketBar.trade_date >= from_date)
+    await session.execute(stmt)
+    rows = _bar_rows(symbol.id, frame)
+    if rows:
+        await session.execute(insert(MarketBar), rows)
+    return len(rows)
+
+
 async def persist_bars(
     session: AsyncSession,
     bars_by_symbol: dict[str, pd.DataFrame],
 ) -> int:
-    """Upsert-ish: skip existing (symbol_id, trade_date) pairs. Returns rows inserted."""
+    """Insert bars for dates not already stored. Returns rows inserted."""
     symbols = await ensure_symbols(session, list(bars_by_symbol.keys()))
     inserted = 0
     for ticker, frame in bars_by_symbol.items():
@@ -135,26 +228,186 @@ async def persist_bars(
                 )
             ).scalars().all()
         )
-        for trade_date, row in frame.iterrows():
-            td = trade_date if isinstance(trade_date, date) else pd.Timestamp(trade_date).date()
-            if td in existing_dates:
-                continue
-            session.add(
-                MarketBar(
-                    symbol_id=symbol.id,
-                    trade_date=td,
-                    open=float(row["open"]),
-                    high=float(row["high"]),
-                    low=float(row["low"]),
-                    close=float(row["close"]),
-                    volume=float(row["volume"]),
-                    adj_close=float(row["adj_close"]) if pd.notna(row.get("adj_close")) else None,
-                )
-            )
-            inserted += 1
+        keep = [d not in existing_dates for d in frame.index]
+        rows = _bar_rows(symbol.id, frame[keep])
+        if rows:
+            await session.execute(insert(MarketBar), rows)
+        inserted += len(rows)
     await session.flush()
     logger.info("market_bars_persisted", inserted=inserted, symbols=len(bars_by_symbol))
     return inserted
+
+
+# --------------------------------------------------------------------------
+# Incremental sync
+# --------------------------------------------------------------------------
+
+# Days re-fetched before the last stored bar to detect restated history.
+_OVERLAP_DAYS = 14
+# Relative tolerances when comparing re-fetched overlap bars to stored ones.
+_CLOSE_TOL = 5e-4
+_ADJ_RATIO_TOL = 2e-4
+
+
+def _history_restated(stored: pd.DataFrame, fetched: pd.DataFrame) -> bool:
+    """True if a split or dividend changed already-stored prices.
+
+    Yahoo's split-adjusted close and dividend-adjusted close are both
+    rewritten retroactively, so appending new bars to stale history would
+    create a fake price jump at the seam.
+    """
+    common = stored.index.intersection(fetched.index)
+    if len(common) == 0:
+        return True
+    s = stored.loc[common]
+    f = fetched.loc[common]
+    close_diff = ((f["close"] - s["close"]).abs() / s["close"].abs()).max()
+    s_ratio = s["adj_close"].fillna(s["close"]) / s["close"]
+    f_ratio = f["adj_close"].fillna(f["close"]) / f["close"]
+    ratio_diff = ((f_ratio - s_ratio).abs() / s_ratio.abs()).max()
+    return bool(close_diff > _CLOSE_TOL or ratio_diff > _ADJ_RATIO_TOL)
+
+
+async def _stored_frame(
+    session: AsyncSession, symbol: Symbol, start: date, end: date
+) -> pd.DataFrame:
+    rows = (
+        await session.execute(
+            select(MarketBar)
+            .where(
+                MarketBar.symbol_id == symbol.id,
+                MarketBar.trade_date >= start,
+                MarketBar.trade_date <= end,
+            )
+            .order_by(MarketBar.trade_date.asc())
+        )
+    ).scalars().all()
+    return pd.DataFrame(
+        {
+            "close": [r.close for r in rows],
+            "adj_close": [r.adj_close for r in rows],
+        },
+        index=[r.trade_date for r in rows],
+        dtype=float,
+    )
+
+
+async def sync_bars(
+    session: AsyncSession,
+    tickers: list[str],
+    *,
+    start: date,
+    end: date,
+    downloader: Downloader | None = None,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """Make the DB cover [start, end] for each ticker, downloading only what is missing.
+
+    - Not covered back to ``start`` (or never synced): full download from start.
+    - Covered and synced after the latest completed session: no download.
+    - Otherwise: re-fetch from shortly before the last stored bar; if the
+      overlap no longer matches (split/dividend restated history), re-download
+      that symbol's full history.
+
+    Returns ticker -> action ("full", "incremental", "restated", "fresh", "failed").
+    """
+    now = _as_utc(now) or datetime.now(timezone.utc)
+    symbols = await ensure_symbols(session, tickers)
+    last_session = _last_completed_session(end, now)
+
+    actions: dict[str, str] = {}
+    full: dict[str, date] = {}
+    incremental: dict[str, tuple[date, date]] = {}
+    for key, sym in symbols.items():
+        first, last = (
+            await session.execute(
+                select(func.min(MarketBar.trade_date), func.max(MarketBar.trade_date)).where(
+                    MarketBar.symbol_id == sym.id
+                )
+            )
+        ).one()
+        covered_from = sym.bars_synced_from or first
+        if last is None or covered_from is None or covered_from > start:
+            full[key] = min(start, covered_from) if covered_from else start
+            continue
+        synced_at = _as_utc(sym.bars_synced_at)
+        if last_session is None or (
+            synced_at is not None and synced_at >= last_session[1] + _PUBLISH_DELAY
+        ) or last >= end:
+            actions[key] = "fresh"
+            continue
+        incremental[key] = (last, covered_from)
+
+    async def _download(keys: list[str], from_date: date) -> dict[str, pd.DataFrame]:
+        if not keys:
+            return {}
+        try:
+            return fetch_ohlcv(keys, as_of=end, downloader=downloader, start=from_date)
+        except Exception as exc:  # network/provider failure: keep what we have
+            logger.warning("market_data_fetch_failed", symbols=keys, error=str(exc))
+            return {}
+
+    if incremental:
+        overlap_from = min(v[0] for v in incremental.values()) - timedelta(days=_OVERLAP_DAYS)
+        fetched = await _download(list(incremental), overlap_from)
+        for key, (last, covered_from) in incremental.items():
+            frame = fetched.get(key)
+            if frame is None or frame.empty:
+                actions[key] = "failed"
+                continue
+            sym = symbols[key]
+            seam_from = last - timedelta(days=_OVERLAP_DAYS)
+            # Exclude the last stored bar: it may have been a partial intraday bar.
+            stored = await _stored_frame(session, sym, seam_from, last - timedelta(days=1))
+            if _history_restated(stored, frame[frame.index < last]):
+                full[key] = min(covered_from, start)
+                actions[key] = "restated"
+                continue
+            await _replace_bars(session, sym, frame[frame.index >= seam_from], from_date=seam_from)
+            sym.bars_synced_at = now
+            actions[key] = "incremental"
+
+    # One download per distinct start date keeps provider calls batched.
+    by_start: dict[date, list[str]] = {}
+    for key, from_date in full.items():
+        by_start.setdefault(from_date, []).append(key)
+    for from_date, keys in by_start.items():
+        fetched = await _download(keys, from_date)
+        for key in keys:
+            frame = fetched.get(key)
+            if frame is None or frame.empty:
+                actions[key] = "failed"
+                continue
+            sym = symbols[key]
+            await _replace_bars(session, sym, frame, from_date=None)
+            sym.bars_synced_from = from_date
+            sym.bars_synced_at = now
+            actions.setdefault(key, "full")
+
+    await session.flush()
+    logger.info("market_bars_synced", start=str(start), end=str(end), actions=actions)
+    return actions
+
+
+# --------------------------------------------------------------------------
+# Loading
+# --------------------------------------------------------------------------
+
+
+def adjust_for_dividends(df: pd.DataFrame) -> pd.DataFrame:
+    """Scale OHLC by adj_close/close so returns include dividends.
+
+    Volume is left as-is (Yahoo volume is already split-adjusted). The raw
+    close is kept as ``raw_close``.
+    """
+    out = df.copy()
+    factor = (out["adj_close"] / out["close"]).where(out["close"] > 0)
+    factor = factor.fillna(1.0)
+    out["raw_close"] = out["close"]
+    for col in ("open", "high", "low", "close"):
+        out[col] = out[col] * factor
+    out["adj_close"] = out["close"]
+    return out
 
 
 async def load_bars(
@@ -163,10 +416,13 @@ async def load_bars(
     *,
     lookback_days: int = 252,
     as_of: date | None = None,
+    start: date | None = None,
+    adjusted: bool = True,
 ) -> dict[str, pd.DataFrame]:
-    """Load OHLCV from DB into DataFrames."""
+    """Load OHLCV from DB into DataFrames (dividend-adjusted by default)."""
     end = as_of or date.today()
-    start = end - timedelta(days=int(lookback_days * 1.7) + 30)
+    if start is None:
+        start = _window_start(end, lookback_days)
     out: dict[str, pd.DataFrame] = {}
     for ticker in tickers:
         key = ticker.upper()
@@ -196,7 +452,7 @@ async def load_bars(
             "adj_close": [r.adj_close if r.adj_close is not None else r.close for r in rows],
         }
         df = pd.DataFrame(data).set_index("trade_date")
-        out[key] = df
+        out[key] = adjust_for_dividends(df) if adjusted else df
     return out
 
 
@@ -207,11 +463,10 @@ async def ingest_universe(
     lookback_days: int = 252,
     as_of: date | None = None,
     downloader: Downloader | None = None,
+    now: datetime | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """Fetch from yfinance (or injected downloader), persist, return frames."""
-    bars = fetch_ohlcv(symbols, lookback_days=lookback_days, as_of=as_of, downloader=downloader)
-    if bars:
-        await persist_bars(session, bars)
-    # Prefer DB as source of truth after ingest
-    loaded = await load_bars(session, symbols, lookback_days=lookback_days, as_of=as_of)
-    return loaded or bars
+    """Sync the DB for the requested window, then load (dividend-adjusted) frames."""
+    end = as_of or date.today()
+    start = _window_start(end, lookback_days)
+    await sync_bars(session, symbols, start=start, end=end, downloader=downloader, now=now)
+    return await load_bars(session, symbols, start=start, as_of=end)

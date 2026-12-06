@@ -52,6 +52,9 @@ class Settings(BaseSettings):
         default=True,
         validation_alias=AliasChoices("AUTONOMOUS_FOLLOWUPS_ENABLED"),
     )
+    # Default backtest history. Long enough to span several market regimes
+    # (2008, 2020, 2022) for most of the universe.
+    backtest_lookback_years: int = Field(default=15, ge=1, le=30)
     max_followups_per_daily_run: int = Field(
         default=3,
         ge=0,

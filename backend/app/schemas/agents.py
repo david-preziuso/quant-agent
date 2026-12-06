@@ -113,9 +113,17 @@ class MemoryDecision(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _default_lookback_years() -> int:
+    from app.config import get_settings
+
+    return get_settings().backtest_lookback_years
+
+
 class PlanningRequest(BaseModel):
     hypothesis: Hypothesis
-    default_lookback_years: int = Field(default=3, ge=1, le=10)
+    default_lookback_years: int = Field(
+        default_factory=lambda: _default_lookback_years(), ge=1, le=30
+    )
     experiment_spec: dict[str, Any] = Field(default_factory=dict)
 
 

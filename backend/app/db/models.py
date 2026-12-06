@@ -82,6 +82,13 @@ class Symbol(Base):
     name: Mapped[str | None] = mapped_column(String(256), nullable=True)
     asset_type: Mapped[str] = mapped_column(String(32), nullable=False, default="EQUITY")
     is_active: Mapped[bool] = mapped_column(default=True)
+    # Earliest start date a full history download has covered (the symbol may
+    # have listed later than this; that is still "covered").
+    bars_synced_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # When bars were last synced from the provider.
+    bars_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     bars: Mapped[list[MarketBar]] = relationship(back_populates="symbol")
 
