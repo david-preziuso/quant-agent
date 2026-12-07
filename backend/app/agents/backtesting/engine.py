@@ -63,6 +63,40 @@ def evaluate_rules(row: pd.Series, conditions: list[SignalCondition], logic: str
     return all(results)
 
 
+def rules_mask(frame: pd.DataFrame, conditions: list[SignalCondition], logic: str) -> np.ndarray:
+    """Vectorised ``evaluate_rules`` over every row (NaN / missing column = False)."""
+    n = len(frame)
+    if not conditions:
+        return np.zeros(n, dtype=bool)
+    masks = []
+    for c in conditions:
+        col = feature_column(c.feature)
+        if col not in frame.columns:
+            masks.append(np.zeros(n, dtype=bool))
+            continue
+        v = pd.to_numeric(frame[col], errors="coerce").to_numpy(dtype=float)
+        ok = np.isfinite(v)
+        op = c.operator
+        with np.errstate(invalid="ignore"):
+            if op == ConditionOperator.GT:
+                m = v > c.value
+            elif op == ConditionOperator.GTE:
+                m = v >= c.value
+            elif op == ConditionOperator.LT:
+                m = v < c.value
+            elif op == ConditionOperator.LTE:
+                m = v <= c.value
+            elif op == ConditionOperator.EQ:
+                m = np.isclose(v, c.value)
+            elif op == ConditionOperator.BETWEEN and c.value_high is not None:
+                m = (v >= c.value) & (v <= c.value_high)
+            else:
+                m = np.zeros(n, dtype=bool)
+        masks.append(m & ok)
+    stacked = np.vstack(masks)
+    return stacked.any(axis=0) if logic.upper() == "OR" else stacked.all(axis=0)
+
+
 def _entry_price(frame: pd.DataFrame, idx: int) -> float | None:
     """Prefer next open; fall back to close if open unavailable."""
     row = frame.iloc[idx]
@@ -118,6 +152,11 @@ def generate_trades_for_symbol(
     dates = [_as_date(d) for d in enriched.index]
 
     trades: list[TradeRecord] = []
+    signal = rules_mask(enriched, entry_rules.conditions, entry_rules.logic)
+    opens = pd.to_numeric(enriched["open"], errors="coerce").to_numpy(dtype=float)
+    highs = pd.to_numeric(enriched["high"], errors="coerce").to_numpy(dtype=float)
+    lows = pd.to_numeric(enriched["low"], errors="coerce").to_numpy(dtype=float)
+    closes = pd.to_numeric(enriched["close"], errors="coerce").to_numpy(dtype=float)
     i = 0
     n = len(enriched)
     hold = max(int(exit_rules.holding_period_days), 1)
@@ -132,9 +171,11 @@ def generate_trades_for_symbol(
         if backtest_end is not None and d > backtest_end:
             break
 
-        row = enriched.iloc[i]
-        if not evaluate_rules(row, entry_rules.conditions, entry_rules.logic):
-            i += 1
+        if not signal[i]:
+            nxt = np.flatnonzero(signal[i:])
+            if len(nxt) == 0:
+                break
+            i += int(nxt[0])
             continue
 
         entry_idx = i + 1
@@ -144,7 +185,9 @@ def generate_trades_for_symbol(
         if backtest_end is not None and entry_d > backtest_end:
             break
 
-        entry_px = _entry_price(enriched, entry_idx)
+        o = opens[entry_idx]
+        c = closes[entry_idx]
+        entry_px = float(o) if np.isfinite(o) else (float(c) if np.isfinite(c) else None)
         if entry_px is None or entry_px <= 0:
             i += 1
             continue
@@ -162,50 +205,57 @@ def generate_trades_for_symbol(
                 break
             exit_d = dates[exit_idx]
 
-        exit_px = float(enriched.iloc[exit_idx]["close"])
+        exit_px = float(closes[exit_idx])
         if exit_px <= 0 or np.isnan(exit_px):
             i = exit_idx + 1
             continue
 
-        # Optional stop / take-profit using high/low after entry (no look-ahead on entry day open)
+        # Optional stop / take-profit using high/low after entry. If a later
+        # day opens beyond a level (overnight gap), fill at that open: a stop
+        # cannot be filled at a price the market never traded.
         if exit_rules.stop_loss_pct is not None or exit_rules.take_profit_pct is not None:
+            sl = exit_rules.stop_loss_pct
+            tp = exit_rules.take_profit_pct
+            if side == "LONG":
+                stop_px = entry_px * (1.0 - sl) if sl is not None else None
+                tp_px = entry_px * (1.0 + tp) if tp is not None else None
+            else:
+                stop_px = entry_px * (1.0 + sl) if sl is not None else None
+                tp_px = entry_px * (1.0 - tp) if tp is not None else None
             for j in range(entry_idx, exit_idx + 1):
-                high = float(enriched.iloc[j]["high"])
-                low = float(enriched.iloc[j]["low"])
-                if side == "LONG":
-                    if (
-                        exit_rules.stop_loss_pct is not None
-                        and low <= entry_px * (1.0 - exit_rules.stop_loss_pct)
-                    ):
-                        exit_idx = j
-                        exit_d = dates[j]
-                        exit_px = entry_px * (1.0 - exit_rules.stop_loss_pct)
-                        break
-                    if (
-                        exit_rules.take_profit_pct is not None
-                        and high >= entry_px * (1.0 + exit_rules.take_profit_pct)
-                    ):
-                        exit_idx = j
-                        exit_d = dates[j]
-                        exit_px = entry_px * (1.0 + exit_rules.take_profit_pct)
-                        break
-                else:  # SHORT
-                    if (
-                        exit_rules.stop_loss_pct is not None
-                        and high >= entry_px * (1.0 + exit_rules.stop_loss_pct)
-                    ):
-                        exit_idx = j
-                        exit_d = dates[j]
-                        exit_px = entry_px * (1.0 + exit_rules.stop_loss_pct)
-                        break
-                    if (
-                        exit_rules.take_profit_pct is not None
-                        and low <= entry_px * (1.0 - exit_rules.take_profit_pct)
-                    ):
-                        exit_idx = j
-                        exit_d = dates[j]
-                        exit_px = entry_px * (1.0 - exit_rules.take_profit_pct)
-                        break
+                high = float(highs[j])
+                low = float(lows[j])
+                fill: float | None = None
+                if j > entry_idx:
+                    open_j = float(opens[j])
+                    if np.isfinite(open_j):
+                        if side == "LONG":
+                            if stop_px is not None and open_j <= stop_px:
+                                fill = open_j
+                            elif tp_px is not None and open_j >= tp_px:
+                                fill = open_j
+                        else:
+                            if stop_px is not None and open_j >= stop_px:
+                                fill = open_j
+                            elif tp_px is not None and open_j <= tp_px:
+                                fill = open_j
+                if fill is None:
+                    # Stop checked before take-profit (conservative when both hit).
+                    if side == "LONG":
+                        if stop_px is not None and low <= stop_px:
+                            fill = stop_px
+                        elif tp_px is not None and high >= tp_px:
+                            fill = tp_px
+                    else:
+                        if stop_px is not None and high >= stop_px:
+                            fill = stop_px
+                        elif tp_px is not None and low <= tp_px:
+                            fill = tp_px
+                if fill is not None:
+                    exit_idx = j
+                    exit_d = dates[j]
+                    exit_px = fill
+                    break
 
         gross = side_gross_return(side, entry_px, exit_px)
         # Round-trip costs: entry + exit
@@ -229,55 +279,64 @@ def generate_trades_for_symbol(
     return trades
 
 
+def _position_daily_parts(
+    closes: np.ndarray,
+    date_to_idx: dict[date, int],
+    trade: TradeRecord,
+    day: date,
+) -> tuple[float, float] | None:
+    """(gross mark-to-market return, cost units) for an open trade on ``day``.
+
+    Cost units count one-way transactions that day (entry=1, exit=1,
+    same-day round trip=2); net = gross - units * cost_frac.
+    """
+    if day < trade.entry_date or day > trade.exit_date:
+        return None
+    idx = date_to_idx.get(day)
+    if idx is None:
+        return None
+    side_sign = 1.0 if trade.side == "LONG" else -1.0
+    if trade.entry_date == trade.exit_date == day:
+        return side_gross_return(trade.side, trade.entry_price, trade.exit_price), 2.0
+    if day == trade.entry_date:
+        return side_sign * (float(closes[idx]) / trade.entry_price - 1.0), 1.0
+    prev_close = float(closes[idx - 1])
+    if day == trade.exit_date:
+        return side_sign * (trade.exit_price / prev_close - 1.0), 1.0
+    return side_sign * (float(closes[idx]) / prev_close - 1.0), 0.0
+
+
 def _position_daily_return(
-    frame: pd.DataFrame,
+    closes: np.ndarray,
     date_to_idx: dict[date, int],
     trade: TradeRecord,
     day: date,
     cost_bps: float,
 ) -> float | None:
-    """Mark-to-market daily return for an open trade on `day`."""
-    if day < trade.entry_date or day > trade.exit_date:
+    """Mark-to-market daily return (net of costs) for an open trade on ``day``."""
+    parts = _position_daily_parts(closes, date_to_idx, trade, day)
+    if parts is None:
         return None
-    if day not in date_to_idx:
-        return None
-    idx = date_to_idx[day]
-    cost_frac = cost_bps / 10_000.0
-    close = float(frame.iloc[idx]["close"])
-    side_sign = 1.0 if trade.side == "LONG" else -1.0
-
-    if trade.entry_date == trade.exit_date == day:
-        # Single-day hold: entry price to exit price, both sides' costs.
-        # Computed from prices so cost scenarios can re-mark the curve.
-        return side_gross_return(trade.side, trade.entry_price, trade.exit_price) - 2.0 * cost_frac
-
-    if day == trade.entry_date:
-        # From entry price (open) to close; deduct entry cost
-        ret = side_sign * (close / trade.entry_price - 1.0) - cost_frac
-        return ret
-
-    prev_close = float(frame.iloc[idx - 1]["close"])
-    if day == trade.exit_date:
-        # From prior close to exit price; deduct exit cost
-        ret = side_sign * (trade.exit_price / prev_close - 1.0) - cost_frac
-        return ret
-
-    ret = side_sign * (close / prev_close - 1.0)
-    return ret
+    return parts[0] - parts[1] * cost_bps / 10_000.0
 
 
-def build_equity_curve(
+def build_equity_curves(
     bars_by_symbol: dict[str, pd.DataFrame],
     trades: list[TradeRecord],
+    cost_bps_list: list[float] | tuple[float, ...],
     *,
     benchmark_frame: pd.DataFrame | None = None,
     backtest_start: date | None = None,
     backtest_end: date | None = None,
-    transaction_cost_bps: float = 5.0,
-) -> list[EquityPoint]:
-    """Equal-weight portfolio of open positions; cash (0 return) when flat."""
+) -> dict[float, list[EquityPoint]]:
+    """Equal-weight curves at several cost levels from one mark-to-market pass.
+
+    Daily portfolio return = mean over open positions of (gross - units*cost),
+    which is linear in cost, so every cost level shares the same pass.
+    """
+    out: dict[float, list[EquityPoint]] = {float(b): [] for b in cost_bps_list}
     if not bars_by_symbol and benchmark_frame is None:
-        return []
+        return out
 
     calendars: list[pd.DatetimeIndex] = []
     normalized: dict[str, pd.DataFrame] = {}
@@ -295,85 +354,96 @@ def build_equity_curve(
         calendars.append(bf.index)
     else:
         bf = None
-
     if not calendars:
-        return []
+        return out
 
-    # Prefer intersection of asset calendars when multiple; else use available
-    if len(normalized) >= 1:
-        common = calendars[0]
-        for cal in calendars[1 : len(normalized)]:
-            common = common.intersection(cal)
-        calendar = common
+    # Trading calendar: the benchmark's when available, else the union of
+    # asset calendars. (An intersection would truncate a large universe to
+    # its most recently listed member.)
+    if bf is not None:
+        calendar = bf.index
     else:
         calendar = calendars[0]
-
-    calendar = calendar.sort_values()
-    dates = [ts.date() for ts in calendar]
+        for cal in calendars[1:]:
+            calendar = calendar.union(cal)
+    dates = [ts.date() for ts in calendar.sort_values()]
     if backtest_start is not None:
         dates = [d for d in dates if d >= backtest_start]
     if backtest_end is not None:
         dates = [d for d in dates if d <= backtest_end]
     if not dates:
-        return []
+        return out
 
-    # Precompute date lists per symbol
-    sym_dates: dict[str, dict[date, int]] = {
-        sym: {ts.date(): i for i, ts in enumerate(frame.index)}
-        for sym, frame in normalized.items()
+    sym_dates = {
+        sym: {ts.date(): i for i, ts in enumerate(frame.index)} for sym, frame in normalized.items()
     }
+    sym_closes = {sym: frame["close"].to_numpy(dtype=float) for sym, frame in normalized.items()}
+    bench_close = (
+        {ts.date(): float(c) for ts, c in zip(bf.index, bf["close"])} if bf is not None else {}
+    )
 
-    equity = 1.0
-    bench_equity = 1.0
-    curve: list[EquityPoint] = []
-    prev_bench_close: float | None = None
+    # Index trades by the curve days they are open (O(total holding days)).
+    import bisect
 
-    # Index trades by the curve days they are open, so each day only visits
-    # its open positions (O(total holding days), not O(days x trades)).
     active: dict[date, list[TradeRecord]] = {}
-    if trades:
-        import bisect
+    for trade in trades:
+        lo = bisect.bisect_left(dates, trade.entry_date)
+        hi = bisect.bisect_right(dates, trade.exit_date)
+        for k in range(lo, hi):
+            active.setdefault(dates[k], []).append(trade)
 
-        for trade in trades:
-            lo = bisect.bisect_left(dates, trade.entry_date)
-            hi = bisect.bisect_right(dates, trade.exit_date)
-            for k in range(lo, hi):
-                active.setdefault(dates[k], []).append(trade)
-
+    costs = [(float(b), float(b) / 10_000.0) for b in cost_bps_list]
+    equity = {b: 1.0 for b, _ in costs}
+    bench_equity = 1.0
+    prev_bench_close: float | None = None
     for d in dates:
-        pos_returns: list[float] = []
+        g_sum = 0.0
+        u_sum = 0.0
+        k = 0
         for trade in active.get(d, ()):
             sym = trade.symbol.upper()
-            frame = normalized.get(sym)
-            if frame is None:
+            closes = sym_closes.get(sym)
+            if closes is None:
                 continue
-            ret = _position_daily_return(
-                frame,
-                sym_dates[sym],
-                trade,
-                d,
-                transaction_cost_bps,
-            )
-            if ret is not None:
-                pos_returns.append(ret)
+            parts = _position_daily_parts(closes, sym_dates[sym], trade, d)
+            if parts is None:
+                continue
+            g_sum += parts[0]
+            u_sum += parts[1]
+            k += 1
 
-        day_ret = float(np.mean(pos_returns)) if pos_returns else 0.0
-        equity *= 1.0 + day_ret
-
-        # Benchmark buy-and-hold close-to-close
         if bf is not None:
-            ts = pd.Timestamp(d)
-            if ts in bf.index:
-                bclose = float(bf.loc[ts, "close"])
+            bclose = bench_close.get(d)
+            if bclose is not None:
                 if prev_bench_close is not None and prev_bench_close > 0:
                     bench_equity *= bclose / prev_bench_close
                 prev_bench_close = bclose
 
-        curve.append(
-            EquityPoint(date=d, equity=equity, benchmark_equity=bench_equity)
-        )
+        for b, frac in costs:
+            day_ret = (g_sum - u_sum * frac) / k if k else 0.0
+            equity[b] *= 1.0 + day_ret
+            out[b].append(EquityPoint(date=d, equity=equity[b], benchmark_equity=bench_equity))
+    return out
 
-    return curve
+
+def build_equity_curve(
+    bars_by_symbol: dict[str, pd.DataFrame],
+    trades: list[TradeRecord],
+    *,
+    benchmark_frame: pd.DataFrame | None = None,
+    backtest_start: date | None = None,
+    backtest_end: date | None = None,
+    transaction_cost_bps: float = 5.0,
+) -> list[EquityPoint]:
+    """Equal-weight portfolio of open positions; cash (0 return) when flat."""
+    return build_equity_curves(
+        bars_by_symbol,
+        trades,
+        [transaction_cost_bps],
+        benchmark_frame=benchmark_frame,
+        backtest_start=backtest_start,
+        backtest_end=backtest_end,
+    )[float(transaction_cost_bps)]
 
 
 def run_backtest(

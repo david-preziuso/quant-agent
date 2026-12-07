@@ -1,0 +1,35 @@
+# Configurable liquid US equities / ETFs for MVP research (~30 symbols)
+name: mvp_liquid_us  # fast dev universe: UNIVERSE_CONFIG_PATH=../config/universe_mvp.yaml
+benchmark: SPY
+lookback_days: 252
+symbols:
+  - AAPL
+  - MSFT
+  - GOOGL
+  - AMZN
+  - META
+  - NVDA
+  - TSLA
+  - JPM
+  - V
+  - UNH
+  - XOM
+  - JNJ
+  - WMT
+  - PG
+  - MA
+  - HD
+  - CVX
+  - MRK
+  - ABBV
+  - PEP
+  - COST
+  - AVGO
+  - AMD
+  - NFLX
+  - CRM
+  - SPY
+  - QQQ
+  - IWM
+  - XLK
+  - XLF

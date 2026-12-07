@@ -304,7 +304,10 @@ class EvaluationCriticAgent:
         from app.services.evidence_gates import evaluate_evidence_gates
         from app.services.signal_vs_strategy import signal_vs_strategy_assessment
 
-        gate_result = evaluate_evidence_gates(request.result.metrics)
+        from app.services.multiple_testing import load_ledger
+
+        ledger = await load_ledger(session, exclude_result_id=request.result.result_id)
+        gate_result = evaluate_evidence_gates(request.result.metrics, ledger=ledger)
         status = gate_result.classification
         score = gate_result.score
         flags = list(dict.fromkeys([*flags, *gate_result.risk_flags]))

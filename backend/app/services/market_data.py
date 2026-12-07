@@ -247,6 +247,8 @@ _OVERLAP_DAYS = 14
 # Relative tolerances when comparing re-fetched overlap bars to stored ones.
 _CLOSE_TOL = 5e-4
 _ADJ_RATIO_TOL = 2e-4
+# Symbols per provider request.
+_DOWNLOAD_BATCH = 100
 
 
 def _history_restated(stored: pd.DataFrame, fetched: pd.DataFrame) -> bool:
@@ -339,13 +341,15 @@ async def sync_bars(
         incremental[key] = (last, covered_from)
 
     async def _download(keys: list[str], from_date: date) -> dict[str, pd.DataFrame]:
-        if not keys:
-            return {}
-        try:
-            return fetch_ohlcv(keys, as_of=end, downloader=downloader, start=from_date)
-        except Exception as exc:  # network/provider failure: keep what we have
-            logger.warning("market_data_fetch_failed", symbols=keys, error=str(exc))
-            return {}
+        # Batches keep each provider request a manageable size.
+        got: dict[str, pd.DataFrame] = {}
+        for i in range(0, len(keys), _DOWNLOAD_BATCH):
+            batch = keys[i : i + _DOWNLOAD_BATCH]
+            try:
+                got.update(fetch_ohlcv(batch, as_of=end, downloader=downloader, start=from_date))
+            except Exception as exc:  # network/provider failure: keep what we have
+                logger.warning("market_data_fetch_failed", symbols=batch, error=str(exc))
+        return got
 
     if incremental:
         overlap_from = min(v[0] for v in incremental.values()) - timedelta(days=_OVERLAP_DAYS)
@@ -419,41 +423,49 @@ async def load_bars(
     start: date | None = None,
     adjusted: bool = True,
 ) -> dict[str, pd.DataFrame]:
-    """Load OHLCV from DB into DataFrames (dividend-adjusted by default)."""
+    """Load OHLCV from DB into DataFrames (dividend-adjusted by default).
+
+    One column-level query for all tickers (no ORM objects), so loading
+    hundreds of symbols x 15 years stays fast.
+    """
     end = as_of or date.today()
     if start is None:
         start = _window_start(end, lookback_days)
+    keys = list(dict.fromkeys(t.upper() for t in tickers))
     out: dict[str, pd.DataFrame] = {}
-    for ticker in tickers:
-        key = ticker.upper()
-        symbol = await session.scalar(select(Symbol).where(Symbol.ticker == key))
-        if symbol is None:
-            continue
-        rows = (
-            await session.execute(
-                select(MarketBar)
-                .where(
-                    MarketBar.symbol_id == symbol.id,
-                    MarketBar.trade_date >= start,
-                    MarketBar.trade_date <= end,
-                )
-                .order_by(MarketBar.trade_date.asc())
+    for i in range(0, len(keys), 200):
+        chunk = keys[i : i + 200]
+        result = await session.execute(
+            select(
+                Symbol.ticker,
+                MarketBar.trade_date,
+                MarketBar.open,
+                MarketBar.high,
+                MarketBar.low,
+                MarketBar.close,
+                MarketBar.volume,
+                MarketBar.adj_close,
             )
-        ).scalars().all()
+            .join(Symbol, Symbol.id == MarketBar.symbol_id)
+            .where(
+                Symbol.ticker.in_(chunk),
+                MarketBar.trade_date >= start,
+                MarketBar.trade_date <= end,
+            )
+            .order_by(Symbol.ticker, MarketBar.trade_date)
+        )
+        rows = result.all()
         if not rows:
             continue
-        data = {
-            "trade_date": [r.trade_date for r in rows],
-            "open": [r.open for r in rows],
-            "high": [r.high for r in rows],
-            "low": [r.low for r in rows],
-            "close": [r.close for r in rows],
-            "volume": [r.volume for r in rows],
-            "adj_close": [r.adj_close if r.adj_close is not None else r.close for r in rows],
-        }
-        df = pd.DataFrame(data).set_index("trade_date")
-        out[key] = adjust_for_dividends(df) if adjusted else df
-    return out
+        df = pd.DataFrame(
+            rows,
+            columns=["ticker", "trade_date", "open", "high", "low", "close", "volume", "adj_close"],
+        )
+        df["adj_close"] = df["adj_close"].fillna(df["close"])
+        for ticker, g in df.groupby("ticker", sort=False):
+            frame = g.drop(columns="ticker").set_index("trade_date").astype(float)
+            out[str(ticker)] = adjust_for_dividends(frame) if adjusted else frame
+    return {k: out[k] for k in keys if k in out}
 
 
 async def ingest_universe(
@@ -464,9 +476,15 @@ async def ingest_universe(
     as_of: date | None = None,
     downloader: Downloader | None = None,
     now: datetime | None = None,
+    start: date | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """Sync the DB for the requested window, then load (dividend-adjusted) frames."""
+    """Sync the DB for the requested window, then load (dividend-adjusted) frames.
+
+    Pass ``start`` (a calendar date) to request an exact window; otherwise it
+    is derived from ``lookback_days`` (trading days).
+    """
     end = as_of or date.today()
-    start = _window_start(end, lookback_days)
+    if start is None:
+        start = _window_start(end, lookback_days)
     await sync_bars(session, symbols, start=start, end=end, downloader=downloader, now=now)
     return await load_bars(session, symbols, start=start, as_of=end)

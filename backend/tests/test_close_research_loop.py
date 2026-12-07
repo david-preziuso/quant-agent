@@ -265,7 +265,8 @@ def test_event_benchmark_uses_identical_window():
     a = benchmark_return_over_window(frame, entry, exit_d)
     b = benchmark_return_over_window(frame, entry, exit_d)
     assert a is not None and a == b
-    entry_px = float(frame.iloc[10]["close"])
+    # Trades enter at the open, so the benchmark is measured open -> exit close.
+    entry_px = float(frame.iloc[10]["open"])
     exit_px = float(frame.iloc[15]["close"])
     assert a == pytest.approx(exit_px / entry_px - 1.0)
 

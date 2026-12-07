@@ -12,7 +12,7 @@ Repo: [github.com/20davidprez/quant-agent](https://github.com/20davidprez/quant-
 
 The system runs an end-to-end **research cycle** on a schedule (or on demand):
 
-1. **Ingest** price/volume data for a configurable universe of liquid US equities/ETFs (~30 symbols).
+1. **Ingest** dividend-adjusted price/volume data for the current S&P 500 plus broad/sector ETFs (~507 symbols, 15 years), cached in Postgres and refreshed incrementally.
 2. **Detect** market anomalies (abnormal volume, momentum, volatility spikes, large moves) with deterministic code — no LLM for math.
 3. **Generate** structured, backtestable hypotheses (LLM when configured; deterministic fallback otherwise).
 4. **Check research memory** for near-duplicate experiments and skip/extend when appropriate.
@@ -107,7 +107,7 @@ Side states: FAILED | REJECTED (per-hypothesis early exit)
 
 ### Data & contracts
 
-- **Universe:** [`config/universe.yaml`](config/universe.yaml)
+- **Universe:** [`config/universe.yaml`](config/universe.yaml) (S&P 500 members from [`config/sp500.yaml`](config/sp500.yaml) + ETFs; regenerate with `backend/scripts/refresh_sp500.py`). Fast 30-symbol dev universe: [`config/universe_mvp.yaml`](config/universe_mvp.yaml).
 - **Schemas:** [`backend/app/schemas/`](backend/app/schemas/) (`MarketAnomaly`, `Hypothesis`, `ResearchPlan`, `BacktestResult`, `EvaluationResult`, `ResearchReport`, …)
 - **DB models:** research runs, agent activities, symbols/bars, hypotheses, plans, backtests, evaluations, reports, embeddings, prompt versions
 - **Prompt versioning:** [`backend/app/prompts/`](backend/app/prompts/) (`*_v1.md`)
@@ -199,6 +199,23 @@ The **5:00 PM ET scheduled cycle** drains up to `MAX_FOLLOWUPS_PER_DAILY_RUN` qu
 | `MIN_FOLLOWUP_PRIORITY` | `MEDIUM` |
 
 Manual runs default to **not** processing the queue unless `process_followups: true` is set on create. Humans can still queue/dismiss recommendations and cancel queue items via the API/UI.
+
+### Research rigor
+
+Every experiment is judged by deterministic **evidence gates**; an idea is labelled **PROMISING** only if it passes all of them:
+
+| Gate | What it checks |
+|------|----------------|
+| `SAMPLE_QUALITY` | Enough independent (non-overlapping) events |
+| `STATISTICAL_EVIDENCE` | Mean event excess vs SPY, date-clustered bootstrap CI |
+| `VALIDATION` | Discovery → validation split; effect must persist out of sample |
+| `FINAL_HOLDOUT` | Last ~25% of history stays untouched unless explicitly evaluated |
+| `PORTFOLIO_VIABILITY` | The signal survives as a tradable equal-weight portfolio |
+| `IMPLEMENTATION_COSTS` | Edge survives 1/5/10 bps per side (curve re-marked at each cost) |
+| `ROBUSTNESS` | Positive in ≥60% of yearly windows **and** in both bull and bear markets (SPY vs 200-day SMA); volatility regimes and GICS sectors reported |
+| `MULTIPLE_TESTING` | Benjamini–Hochberg FDR (q=0.10) across **every** experiment ever run, plus deflated Sharpe ratio |
+
+Data notes: 15-year default lookback (`BACKTEST_LOOKBACK_YEARS`), dividend-adjusted prices, current-constituent universe (**survivorship-biased** — flagged on every result).
 
 ### Automatic daily schedule (5:00 PM ET)
 
@@ -302,7 +319,9 @@ quant-agent/
 │       ├── schemas/         # shared Pydantic contracts
 │       └── services/        # market data, features, metrics, LLM
 ├── frontend/                # Next.js dashboard
-├── config/universe.yaml     # asset universe
+├── config/universe.yaml     # asset universe (S&P 500 + ETFs)
+├── config/sp500.yaml        # generated S&P 500 member list
+├── config/universe_mvp.yaml # fast 30-symbol dev universe
 └── docker-compose.yml
 ```
 

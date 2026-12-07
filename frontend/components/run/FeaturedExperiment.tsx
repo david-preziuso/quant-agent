@@ -422,7 +422,7 @@ export function ExperimentList({ artifacts, state }: ExperimentListProps) {
             ) : null}
             {a.evaluation?.evidence_gates && a.evaluation.evidence_gates.length > 0 ? (
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {a.evaluation.evidence_gates.slice(0, 6).map((g) => (
+                {a.evaluation.evidence_gates.map((g) => (
                   <span
                     key={g.name}
                     className="rounded border border-ink-700 px-1.5 py-0.5 font-mono text-[10px] text-ink-400"

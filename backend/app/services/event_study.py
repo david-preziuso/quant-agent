@@ -9,8 +9,7 @@ import pandas as pd
 
 from app.agents.backtesting.engine import (
     _as_date,
-    _entry_price,
-    evaluate_rules,
+    rules_mask,
     side_gross_return,
 )
 from app.schemas.domain import (
@@ -22,51 +21,32 @@ from app.schemas.domain import (
 from app.services.features import enrich_ohlcv
 
 
-def _signal_inputs(row: pd.Series) -> dict[str, float]:
-    out: dict[str, float] = {}
-    for key in (
-        "return_1d",
-        "return_5d",
-        "return_10d",
-        "return_20d",
-        "volume_zscore_30d",
-        "volatility_20d",
-        "abs_return_1d",
-    ):
-        if key in row.index:
-            val = row[key]
-            try:
-                f = float(val)
-            except (TypeError, ValueError):
-                continue
-            if np.isfinite(f):
-                out[key] = f
-    return out
+_SIGNAL_INPUT_KEYS = (
+    "return_1d",
+    "return_5d",
+    "return_10d",
+    "return_20d",
+    "volume_zscore_30d",
+    "volatility_20d",
+    "abs_return_1d",
+)
 
 
-def _forward_return(
-    enriched: pd.DataFrame,
-    dates: list[date],
-    entry_idx: int,
-    horizon: int,
-    side: str,
-    cost_frac: float,
-) -> tuple[date, date, float, float, float] | None:
-    """Return (entry_date, exit_date, entry_px, exit_px, net_return) or None."""
-    n = len(enriched)
-    if entry_idx >= n:
-        return None
-    exit_idx = entry_idx + max(horizon, 1) - 1
-    if exit_idx >= n:
-        return None
-    entry_px = _entry_price(enriched, entry_idx)
-    if entry_px is None or entry_px <= 0:
-        return None
-    exit_px = float(enriched.iloc[exit_idx]["close"])
-    if exit_px <= 0 or np.isnan(exit_px):
-        return None
-    net = side_gross_return(side, float(entry_px), exit_px) - 2.0 * cost_frac
-    return dates[entry_idx], dates[exit_idx], float(entry_px), float(exit_px), float(net)
+def _col(frame: pd.DataFrame, name: str) -> np.ndarray:
+    if name not in frame.columns:
+        return np.full(len(frame), np.nan)
+    return pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=float)
+
+
+def _px(opens: np.ndarray, closes: np.ndarray, idx: int) -> float | None:
+    """Entry price: the open, falling back to the close when the open is missing."""
+    o = opens[idx]
+    if np.isfinite(o) and o > 0:
+        return float(o)
+    c = closes[idx]
+    if np.isfinite(c) and c > 0:
+        return float(c)
+    return None
 
 
 def _prepare_benchmark(benchmark_frame: pd.DataFrame) -> pd.DataFrame:
@@ -81,29 +61,45 @@ def _prepare_benchmark(benchmark_frame: pd.DataFrame) -> pd.DataFrame:
     return bf
 
 
+class BenchmarkIndex:
+    """Array-backed benchmark lookups (one build, many window queries)."""
+
+    def __init__(self, benchmark_frame: pd.DataFrame) -> None:
+        bf = _prepare_benchmark(benchmark_frame)
+        self.ordinals = np.array([d.toordinal() for d in bf.index.date], dtype=np.int64)
+        self.opens = _col(bf, "open")
+        self.closes = _col(bf, "close")
+
+    def window_return(self, entry_date: date, exit_date: date) -> float | None:
+        """Entry-day open to exit-day close (trades enter at the open).
+
+        Falls back to the prior close when the entry-day open is unavailable.
+        """
+        n = len(self.ordinals)
+        entry_pos = int(np.searchsorted(self.ordinals, entry_date.toordinal(), side="left"))
+        exit_pos = int(np.searchsorted(self.ordinals, exit_date.toordinal(), side="right")) - 1
+        if entry_pos >= n or exit_pos < 0 or exit_pos >= n or exit_pos < entry_pos:
+            return None
+        o = self.opens[entry_pos]
+        if np.isfinite(o) and o > 0:
+            entry_px = float(o)
+        else:
+            entry_px = float(self.closes[max(entry_pos - 1, 0)])
+        exit_px = float(self.closes[exit_pos])
+        if not (entry_px > 0 and exit_px > 0):
+            return None
+        return float(exit_px / entry_px - 1.0)
+
+
 def benchmark_return_over_window(
     benchmark_frame: pd.DataFrame | None,
     entry_date: date,
     exit_date: date,
 ) -> float | None:
-    """SPY (or bench) close-to-close return over the exact trade window."""
+    """Benchmark return over the exact trade window: entry-day open to exit close."""
     if benchmark_frame is None or benchmark_frame.empty:
         return None
-    bf = _prepare_benchmark(benchmark_frame)
-    idx = bf.index
-    entry_ts = pd.Timestamp(entry_date)
-    exit_ts = pd.Timestamp(exit_date)
-    entry_pos = idx.searchsorted(entry_ts, side="left")
-    exit_pos = idx.searchsorted(exit_ts, side="right") - 1
-    if entry_pos >= len(idx) or exit_pos < 0 or exit_pos >= len(idx):
-        return None
-    if exit_pos < entry_pos:
-        return None
-    entry_px = float(bf.iloc[entry_pos]["close"])
-    exit_px = float(bf.iloc[exit_pos]["close"])
-    if entry_px <= 0 or exit_px <= 0:
-        return None
-    return float(exit_px / entry_px - 1.0)
+    return BenchmarkIndex(benchmark_frame).window_return(entry_date, exit_date)
 
 
 def generate_event_trades_for_symbol(
@@ -117,35 +113,46 @@ def generate_event_trades_for_symbol(
     backtest_end: date | None = None,
     benchmark_frame: pd.DataFrame | None = None,
     allow_overlapping: bool = True,
+    record_horizons: set[int] | None = None,
+    horizon_stats: dict[int, list[float]] | None = None,
 ) -> list[TradeRecord]:
     """
     Cross-sectional event study: every qualifying signal becomes an event.
 
     Unlike portfolio mode, overlapping events on the same symbol are allowed
     when allow_overlapping=True (default for sample expansion).
+
+    ``record_horizons`` limits which horizons become TradeRecords; other
+    horizons only append their excess return to ``horizon_stats`` (keeps
+    memory bounded on large universes).
     """
     if frame is None or frame.empty:
         return []
     enriched = enrich_ohlcv(frame).sort_index()
     dates = [_as_date(d) for d in enriched.index]
-    if benchmark_frame is not None and not benchmark_frame.empty:
-        benchmark_frame = _prepare_benchmark(benchmark_frame)
+    bench = (
+        BenchmarkIndex(benchmark_frame)
+        if benchmark_frame is not None and not benchmark_frame.empty
+        else None
+    )
+    opens = _col(enriched, "open")
+    closes = _col(enriched, "close")
+    inputs = {k: _col(enriched, k) for k in _SIGNAL_INPUT_KEYS if k in enriched.columns}
     trades: list[TradeRecord] = []
     cost_frac = transaction_cost_bps / 10_000.0
     side = entry_rules.side
     n = len(enriched)
     last_signal_i = -10**9
     last_exit_date: date | None = None
+    signal = rules_mask(enriched, entry_rules.conditions, entry_rules.logic)
 
-    for i in range(n - 1):
+    for i in np.flatnonzero(signal[: max(n - 1, 0)]):
+        i = int(i)
         d = dates[i]
         if backtest_start is not None and d < backtest_start:
             continue
         if backtest_end is not None and d > backtest_end:
             break
-        row = enriched.iloc[i]
-        if not evaluate_rules(row, entry_rules.conditions, entry_rules.logic):
-            continue
         if not allow_overlapping and i <= last_signal_i:
             continue
 
@@ -157,19 +164,32 @@ def generate_event_trades_for_symbol(
         # Horizon-aware non-overlap: skip if entry is still inside prior holding window
         if not allow_overlapping and last_exit_date is not None and dates[entry_idx] <= last_exit_date:
             continue
+        entry_px = _px(opens, closes, entry_idx)
+        if entry_px is None:
+            continue
+        signal_inputs = {k: float(v[i]) for k, v in inputs.items() if np.isfinite(v[i])}
 
         max_exit: date | None = None
         for horizon in horizons:
-            fwd = _forward_return(
-                enriched, dates, entry_idx, horizon, side, cost_frac
-            )
-            if fwd is None:
+            exit_idx = entry_idx + max(int(horizon), 1) - 1
+            if exit_idx >= n:
                 continue
-            entry_d, exit_d, entry_px, exit_px, net = fwd
+            exit_px = closes[exit_idx]
+            if not (np.isfinite(exit_px) and exit_px > 0):
+                continue
+            exit_px = float(exit_px)
+            entry_d, exit_d = dates[entry_idx], dates[exit_idx]
             if backtest_end is not None and exit_d > backtest_end:
                 continue
-            bench = benchmark_return_over_window(benchmark_frame, entry_d, exit_d)
-            excess = (net - bench) if bench is not None else None
+            net = side_gross_return(side, entry_px, exit_px) - 2.0 * cost_frac
+            bench_ret = bench.window_return(entry_d, exit_d) if bench is not None else None
+            excess = (net - bench_ret) if bench_ret is not None else None
+            if max_exit is None or exit_d > max_exit:
+                max_exit = exit_d
+            if horizon_stats is not None and excess is not None:
+                horizon_stats.setdefault(int(horizon), []).append(float(excess))
+            if record_horizons is not None and horizon not in record_horizons:
+                continue
             if net > 1e-12:
                 outcome = "WIN"
             elif net < -1e-12:
@@ -188,30 +208,21 @@ def generate_event_trades_for_symbol(
                     cost_bps=transaction_cost_bps * 2.0,
                     signal_date=d,
                     horizon_days=horizon,
-                    signal_inputs=_signal_inputs(row),
-                    benchmark_return_pct=bench,
+                    signal_inputs=signal_inputs,
+                    benchmark_return_pct=bench_ret,
                     excess_return_pct=excess,
                     outcome=outcome,  # type: ignore[arg-type]
                 )
             )
-            if max_exit is None or exit_d > max_exit:
-                max_exit = exit_d
         last_signal_i = i
         if not allow_overlapping and max_exit is not None:
             last_exit_date = max_exit
     return trades
 
 
-def bootstrap_mean_ci(
-    values: list[float],
-    *,
-    n_boot: int = 1000,
-    alpha: float = 0.05,
-    seed: int = 42,
-) -> tuple[float | None, float | None]:
-    """Deterministic bootstrap percentile CI for the mean (IID)."""
+def _iid_bootstrap_means(values, *, n_boot: int, seed: int) -> np.ndarray | None:
     if len(values) < 2:
-        return None, None
+        return None
     rng = np.random.default_rng(seed)
     arr = np.asarray(values, dtype=float)
     n = len(arr)
@@ -222,28 +233,17 @@ def bootstrap_mean_ci(
         k = min(chunk, n_boot - s)
         idx = rng.integers(0, n, size=(k, n))
         means[s : s + k] = arr[idx].mean(axis=1)
-    low = float(np.percentile(means, 100 * (alpha / 2)))
-    high = float(np.percentile(means, 100 * (1 - alpha / 2)))
-    return low, high
+    return means
 
 
-def block_bootstrap_mean_ci(
-    values: list[float],
-    block_ids: list[str] | list[date],
-    *,
-    n_boot: int = 1000,
-    alpha: float = 0.05,
-    seed: int = 42,
-) -> tuple[float | None, float | None]:
-    """
-    Deterministic date/block-clustered bootstrap CI.
+def _block_bootstrap_means(values, block_ids, *, n_boot: int, seed: int) -> np.ndarray | None:
+    """Resample whole blocks; mean = sum(block sums) / sum(block sizes).
 
-    Resamples entire blocks (e.g. signal dates) to respect temporal dependence.
-    The resampled mean is sum(block sums) / sum(block sizes), identical to the
-    mean of the concatenated resampled blocks, computed without building lists.
+    Identical to the mean of the concatenated resampled blocks, without
+    building lists. Falls back to IID when blocks are unusable.
     """
     if len(values) < 2 or len(values) != len(block_ids):
-        return bootstrap_mean_ci(values, n_boot=n_boot, alpha=alpha, seed=seed)
+        return _iid_bootstrap_means(values, n_boot=n_boot, seed=seed)
     sums: dict[str, float] = {}
     counts: dict[str, int] = {}
     for v, b in zip(values, block_ids):
@@ -252,7 +252,7 @@ def block_bootstrap_mean_ci(
         counts[k] = counts.get(k, 0) + 1
     keys = list(sums.keys())
     if len(keys) < 2:
-        return bootstrap_mean_ci(values, n_boot=n_boot, alpha=alpha, seed=seed)
+        return _iid_bootstrap_means(values, n_boot=n_boot, seed=seed)
     block_sum = np.array([sums[k] for k in keys])
     block_n = np.array([counts[k] for k in keys], dtype=float)
     m = len(keys)
@@ -263,9 +263,62 @@ def block_bootstrap_mean_ci(
         k = min(chunk, n_boot - s)
         idx = rng.integers(0, m, size=(k, m))
         means[s : s + k] = block_sum[idx].sum(axis=1) / block_n[idx].sum(axis=1)
-    low = float(np.percentile(means, 100 * (alpha / 2)))
-    high = float(np.percentile(means, 100 * (1 - alpha / 2)))
-    return low, high
+    return means
+
+
+def _ci(means: np.ndarray | None, alpha: float) -> tuple[float | None, float | None]:
+    if means is None or len(means) == 0:
+        return None, None
+    return (
+        float(np.percentile(means, 100 * (alpha / 2))),
+        float(np.percentile(means, 100 * (1 - alpha / 2))),
+    )
+
+
+def bootstrap_mean_ci(
+    values: list[float],
+    *,
+    n_boot: int = 1000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> tuple[float | None, float | None]:
+    """Deterministic bootstrap percentile CI for the mean (IID)."""
+    return _ci(_iid_bootstrap_means(values, n_boot=n_boot, seed=seed), alpha)
+
+
+def block_bootstrap_mean_ci(
+    values: list[float],
+    block_ids: list[str] | list[date],
+    *,
+    n_boot: int = 1000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> tuple[float | None, float | None]:
+    """Deterministic date/block-clustered bootstrap CI (respects same-day dependence)."""
+    return _ci(_block_bootstrap_means(values, block_ids, n_boot=n_boot, seed=seed), alpha)
+
+
+def block_bootstrap_pvalue(
+    values: list[float],
+    block_ids: list[str] | list[date],
+    *,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> float | None:
+    """Two-sided p-value for mean != 0, using the block-bootstrap standard error.
+
+    z = mean / SE(bootstrap means); p = erfc(|z| / sqrt(2)).
+    """
+    import math
+
+    means = _block_bootstrap_means(values, block_ids, n_boot=n_boot, seed=seed)
+    if means is None:
+        return None
+    se = float(np.std(means, ddof=1))
+    mean = float(np.mean(values))
+    if se <= 1e-15:
+        return 0.0 if abs(mean) > 1e-15 else 1.0
+    return float(math.erfc(abs(mean / se) / math.sqrt(2.0)))
 
 
 def select_non_overlapping_trades(
@@ -400,8 +453,12 @@ def aggregate_event_metrics(
             indep_ci_lo, indep_ci_hi = (
                 bootstrap_mean_ci(indep_excesses) if indep_excesses else (None, None)
             )
+        indep_pvalue = (
+            block_bootstrap_pvalue(indep_excesses, indep_blocks) if indep_excesses else None
+        )
     else:
         ci_low = ci_high = indep_ci_lo = indep_ci_hi = None
+        indep_pvalue = None
 
     event_sharpe = 0.0
     if excesses and len(excesses) > 1:
@@ -429,6 +486,7 @@ def aggregate_event_metrics(
             "independent_event_excess_ci_low": indep_ci_lo,
             "independent_event_excess_ci_high": indep_ci_hi,
             "statistical_inference_available": can_infer,
+            "independent_event_excess_pvalue": indep_pvalue,
         }
     )
 
@@ -438,15 +496,18 @@ def attach_event_matched_excess(
     benchmark_frame: pd.DataFrame | None,
 ) -> list[TradeRecord]:
     """Enrich existing portfolio trades with event-matched benchmark excess."""
-    if benchmark_frame is not None and not benchmark_frame.empty:
-        benchmark_frame = _prepare_benchmark(benchmark_frame)
+    bench = (
+        BenchmarkIndex(benchmark_frame)
+        if benchmark_frame is not None and not benchmark_frame.empty
+        else None
+    )
     enriched: list[TradeRecord] = []
     for t in trades:
         if t.benchmark_return_pct is not None and t.excess_return_pct is not None:
             enriched.append(t)
             continue
-        bench = benchmark_return_over_window(benchmark_frame, t.entry_date, t.exit_date)
-        excess = (t.return_pct - bench) if bench is not None else None
+        bench_ret = bench.window_return(t.entry_date, t.exit_date) if bench is not None else None
+        excess = (t.return_pct - bench_ret) if bench_ret is not None else None
         outcome = t.outcome
         if outcome is None:
             if t.return_pct > 1e-12:
@@ -458,7 +519,7 @@ def attach_event_matched_excess(
         enriched.append(
             t.model_copy(
                 update={
-                    "benchmark_return_pct": bench,
+                    "benchmark_return_pct": bench_ret,
                     "excess_return_pct": excess,
                     "outcome": outcome,
                     "horizon_days": t.horizon_days
@@ -486,6 +547,7 @@ def run_event_study(
     hold = max(int(exit_rules.holding_period_days), 1)
     hz = horizons or sorted({1, 3, 5, 10, hold})
     all_trades: list[TradeRecord] = []
+    stats: dict[int, list[float]] = {}
     for symbol in asset_universe:
         key = symbol.upper()
         frame = bars_by_symbol.get(key)
@@ -504,10 +566,53 @@ def run_event_study(
                 backtest_start=backtest_start,
                 backtest_end=backtest_end,
                 benchmark_frame=benchmark_frame,
+                record_horizons={hold},
+                horizon_stats=stats,
             )
         )
     all_trades.sort(
         key=lambda t: (t.signal_date or t.entry_date, t.symbol, t.horizon_days or 0)
     )
-    metrics = aggregate_event_metrics(all_trades)
+    metrics = aggregate_event_metrics(all_trades).model_copy(
+        update={
+            "primary_horizon_days": hold,
+            "horizon_breakdown": _stats_breakdown(stats),
+        }
+    )
     return all_trades, metrics
+
+
+def primary_horizon_trades(trades: list[TradeRecord], hold: int) -> list[TradeRecord]:
+    """Trades at the plan's holding period (portfolio trades have no horizon)."""
+    return [t for t in trades if t.horizon_days is None or t.horizon_days == hold]
+
+
+def _stats_breakdown(stats: dict[int, list[float]]) -> dict[str, dict[str, float]]:
+    return {
+        f"{h}d": {
+            "event_count": float(len(v)),
+            "mean_excess_return": float(np.mean(v)),
+            "positive_excess_rate": float(np.mean([x > 0 for x in v])),
+        }
+        for h, v in sorted(stats.items())
+        if v
+    }
+
+
+def horizon_breakdown(trades: list[TradeRecord]) -> dict[str, dict[str, float]]:
+    """Per-horizon descriptive stats; horizons are reported, never pooled."""
+    by_h: dict[int, list[float]] = {}
+    for t in trades:
+        if t.horizon_days is None or t.excess_return_pct is None:
+            continue
+        if not np.isfinite(t.excess_return_pct):
+            continue
+        by_h.setdefault(int(t.horizon_days), []).append(float(t.excess_return_pct))
+    return {
+        f"{h}d": {
+            "event_count": float(len(v)),
+            "mean_excess_return": float(np.mean(v)),
+            "positive_excess_rate": float(np.mean([x > 0 for x in v])),
+        }
+        for h, v in sorted(by_h.items())
+    }

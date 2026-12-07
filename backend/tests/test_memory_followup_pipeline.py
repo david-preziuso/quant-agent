@@ -169,9 +169,10 @@ def test_event_level_spy_uses_exact_holding_period():
     spy = _synth_bars(90, seed=3)
     entry = asset.index[20].date()
     exit_ = asset.index[24].date()
-    a_entry = float(asset.loc[asset.index[20], "close"])
+    # Both legs measured from the entry-day open (trades enter at the open).
+    a_entry = float(asset.loc[asset.index[20], "open"])
     a_exit = float(asset.loc[asset.index[24], "close"])
-    s_entry = float(spy.loc[spy.index[20], "close"])
+    s_entry = float(spy.loc[spy.index[20], "open"])
     s_exit = float(spy.loc[spy.index[24], "close"])
     expected_asset = a_exit / a_entry - 1.0
     expected_spy = s_exit / s_entry - 1.0
