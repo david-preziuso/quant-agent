@@ -11,18 +11,31 @@ from app.db.models import BacktestResultRecord
 from app.logging_config import get_logger
 from app.schemas.domain import BacktestResult, ExperimentMode, ResearchPlan, ValidationStage
 from app.services.market_data import Downloader, ingest_universe
+from app.services.methodology import METHODOLOGY_VERSION
 
 logger = get_logger(__name__)
 
 
 def _return_distribution(equity_curve) -> dict:
-    """Per-period Sharpe, skew and kurtosis of strategy returns (for deflated Sharpe)."""
+    """Per-period Sharpe, skew and kurtosis of *active* returns (for deflated Sharpe).
+
+    Active return = strategy daily return minus benchmark daily return, so a
+    portfolio that merely tracks the market gets a Sharpe near zero instead of
+    inheriting the market's own risk premium. Falls back to raw returns only
+    when no benchmark curve is available.
+    """
     import numpy as np
 
     if not equity_curve or len(equity_curve) < 3:
         return {}
     eq = np.array([p.equity for p in equity_curve], dtype=float)
     r = eq[1:] / eq[:-1] - 1.0
+    bench_vals = [getattr(p, "benchmark_equity", None) for p in equity_curve]
+    basis = "raw"
+    if all(isinstance(b, (int, float)) and b > 0 for b in bench_vals):
+        be = np.array(bench_vals, dtype=float)
+        r = r - (be[1:] / be[:-1] - 1.0)
+        basis = "active_vs_benchmark"
     r = r[np.isfinite(r)]
     if len(r) < 3:
         return {}
@@ -32,6 +45,7 @@ def _return_distribution(equity_curve) -> dict:
     z = (r - r.mean()) / sd
     return {
         "sharpe_per_period": float(r.mean() / sd),
+        "sharpe_basis": basis,
         "returns_skew": float(np.mean(z**3)),
         "returns_kurtosis": float(np.mean(z**4)),
         "n_return_periods": int(len(r)),
@@ -305,6 +319,7 @@ class BacktestingAgent:
             )
         metrics = metrics.model_copy(
             update={
+                "methodology_version": METHODOLOGY_VERSION,
                 "total_trade_count": len(trades),
                 "stored_trade_count": min(len(trades), MAX_STORED_TRADES),
             }

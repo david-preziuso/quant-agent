@@ -614,14 +614,17 @@ def _multiple_testing_gate(
             int(metrics.n_return_periods),
             float(metrics.returns_skew or 0.0),
             float(metrics.returns_kurtosis or 3.0),
-            n_trials=max(len(trial_srs), 1),
+            # Every experiment ever run counts as a trial, even those whose
+            # Sharpe was computed on an older basis and is left out of the variance.
+            n_trials=max(len(trial_srs), n_trials, 1),
             var_sharpe=var_sr,
         )
         if dsr is not None:
             gm["deflated_sharpe_probability"] = dsr
             if sr > 0 and dsr < 0.5:
                 flags.append("LOW_DEFLATED_SHARPE")
-    dsr_txt = f" Deflated Sharpe probability {dsr:.0%}." if dsr is not None else ""
+    basis = " (excess over benchmark)" if metrics.sharpe_basis == "active_vs_benchmark" else ""
+    dsr_txt = f" Deflated Sharpe probability{basis} {dsr:.0%}." if dsr is not None else ""
 
     if p is None:
         return EvidenceGate(

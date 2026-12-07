@@ -409,6 +409,7 @@ class PerformanceMetrics(BaseModel):
     # Multiple-testing inputs.
     independent_event_excess_pvalue: float | None = None
     sharpe_per_period: float | None = None
+    sharpe_basis: str | None = None
     returns_skew: float | None = None
     returns_kurtosis: float | None = None
     n_return_periods: int | None = None
@@ -417,6 +418,8 @@ class PerformanceMetrics(BaseModel):
     stored_trade_count: int | None = None
     sector_breakdown: dict[str, dict[str, float]] | None = None
     universe_survivorship_biased: bool | None = None
+    # See app/services/methodology.py; unstamped results are version 1.
+    methodology_version: int | None = None
     model_config = {"extra": "allow"}
 
 

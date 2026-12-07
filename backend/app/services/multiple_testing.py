@@ -7,7 +7,7 @@ guards, both computed against a ledger of all prior backtests:
   A new result only counts as a discovery if it survives BH at ``FDR_Q``
   together with every p-value tested before it.
 * Deflated Sharpe ratio (Bailey & Lopez de Prado, 2014): the probability that
-  the portfolio's Sharpe beats the maximum Sharpe expected from N trials of
+  the portfolio's active (excess-over-benchmark) Sharpe beats the maximum Sharpe expected from N trials of
   pure noise, adjusting for skew, fat tails and sample length.
 """
 
@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import BacktestResultRecord
+from app.services.methodology import is_current
 
 FDR_Q = 0.10
 _EULER_GAMMA = 0.5772156649015329
@@ -57,7 +58,8 @@ async def load_ledger(
         p = m.get("independent_event_excess_pvalue")
         if isinstance(p, (int, float)) and math.isfinite(p):
             ledger.pvalues.append(float(p))
-        sr = m.get("sharpe_per_period")
+        # Only current-methodology Sharpes share a basis (active vs benchmark).
+        sr = m.get("sharpe_per_period") if is_current(m) else None
         if isinstance(sr, (int, float)) and math.isfinite(sr):
             ledger.sharpes_per_period.append(float(sr))
     return ledger

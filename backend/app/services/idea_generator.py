@@ -1,0 +1,476 @@
+"""Deterministic, memory-aware hypothesis generator (no LLM required).
+
+The old fallback mapped each anomaly type to one fixed template, so every run
+produced the same handful of ideas and Research Memory rejected them as
+duplicates. This generator instead:
+
+1. Builds a grid of candidate rules from several *families* (dip buying,
+   capitulation, trend following, volume breakouts...), each with a few
+   thresholds and holding periods, tested over one of three *scopes*: the
+   triggering stock alone, its GICS sector, or the whole S&P 500.
+2. Drops candidates that contradict what the stock is actually doing (a
+   "buy the dip" rule for a stock that just rallied) or that fail the
+   standard consistency validation.
+3. Scores every survivor for *novelty* against Research Memory using the same
+   embedding memory uses, plus relevance to the triggering signals, and picks
+   the best — so the system explores untested ideas first instead of
+   resubmitting what it has already tried.
+
+All rules are LONG-only and signed (e.g. "5-day return below -8%"), so the
+backtested direction always matches the idea's story.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from itertools import product
+from uuid import UUID
+
+import numpy as np
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.schemas.domain import (
+    AnomalyType,
+    ConditionOperator,
+    FeatureName,
+    Hypothesis,
+    HypothesisType,
+    MarketAnomaly,
+    ResearchOpportunity,
+    SignalCondition,
+)
+
+GT, LT = ConditionOperator.GT, ConditionOperator.LT
+_HIGH_VOL = {AnomalyType.UNUSUALLY_HIGH_VOLUME, AnomalyType.ABNORMAL_VOLUME}
+_LOW_VOL = {AnomalyType.UNUSUALLY_LOW_VOLUME}
+_SHOCK = {AnomalyType.LARGE_PRICE_MOVE, AnomalyType.VOLATILITY_SPIKE}
+_MOM = {AnomalyType.MOMENTUM, AnomalyType.LARGE_PRICE_MOVE}
+
+# Weights in the final score.
+NOVELTY_WEIGHT = 0.65
+RELEVANCE_WEIGHT = 0.35
+# At most this many whole-market (500-stock) experiments per batch: they are
+# the slowest to backtest.
+MAX_MARKET_WIDE_PER_BATCH = 1
+MIN_SECTOR_SIZE = 5
+
+# Feature -> key in anomaly/opportunity supporting_metrics.
+_METRIC_KEY = {
+    FeatureName.RETURN_1D: "return_1d",
+    FeatureName.RETURN_5D: "return_5d",
+    FeatureName.VOLATILITY_20D: "volatility_20d",
+    FeatureName.VOLUME_ZSCORE_30D: "volume_zscore_30d",
+}
+
+_FEATURE_TEXT = {
+    FeatureName.RETURN_1D: "1-day return",
+    FeatureName.RETURN_5D: "5-day return",
+    FeatureName.RETURN_20D: "20-day return",
+    FeatureName.VOLATILITY_20D: "20-day annualised volatility",
+    FeatureName.VOLUME_ZSCORE_30D: "volume z-score vs 30-day average",
+    FeatureName.PRICE_VS_SMA_20: "distance from 20-day moving average",
+}
+_PCT_FEATURES = {
+    FeatureName.RETURN_1D,
+    FeatureName.RETURN_5D,
+    FeatureName.RETURN_20D,
+    FeatureName.VOLATILITY_20D,
+    FeatureName.PRICE_VS_SMA_20,
+}
+
+
+@dataclass(frozen=True)
+class Family:
+    key: str
+    label: str
+    story: str
+    htype: HypothesisType
+    # Each condition: (feature, operator, candidate thresholds)
+    conditions: tuple[tuple[FeatureName, ConditionOperator, tuple[float, ...]], ...]
+    horizons: tuple[int, ...]
+    # Anomaly types this family is a natural reading of.
+    affinity: frozenset[AnomalyType]
+
+
+FAMILIES: tuple[Family, ...] = (
+    Family(
+        "oversold_reversal", "Oversold reversal",
+        "sharp multi-day losses overshoot and partially reverse",
+        HypothesisType.MEAN_REVERSION,
+        ((FeatureName.RETURN_5D, LT, (-0.05, -0.08, -0.12)),),
+        (3, 5, 10), frozenset(_SHOCK),
+    ),
+    Family(
+        "one_day_drop_reversal", "One-day drop reversal",
+        "single-day selloffs are partly liquidity-driven and bounce",
+        HypothesisType.MEAN_REVERSION,
+        ((FeatureName.RETURN_1D, LT, (-0.03, -0.05, -0.07)),),
+        (2, 5, 10), frozenset(_SHOCK),
+    ),
+    Family(
+        "high_vol_selloff_reversal", "High-volatility selloff reversal",
+        "selloffs during volatility spikes carry a fear premium that decays",
+        HypothesisType.MEAN_REVERSION,
+        (
+            (FeatureName.RETURN_5D, LT, (-0.05, -0.10)),
+            (FeatureName.VOLATILITY_20D, GT, (0.35, 0.50)),
+        ),
+        (5, 10), frozenset(_SHOCK),
+    ),
+    Family(
+        "capitulation", "Volume capitulation",
+        "heavy-volume down days mark forced selling that exhausts itself",
+        HypothesisType.MEAN_REVERSION,
+        (
+            (FeatureName.VOLUME_ZSCORE_30D, GT, (2.0, 3.0)),
+            (FeatureName.RETURN_1D, LT, (-0.02, -0.04)),
+        ),
+        (3, 5, 10), frozenset(_HIGH_VOL | _SHOCK),
+    ),
+    Family(
+        "stretched_below_average", "Stretched below moving average",
+        "prices far below their 20-day average tend to revert toward it",
+        HypothesisType.MEAN_REVERSION,
+        ((FeatureName.PRICE_VS_SMA_20, LT, (-0.05, -0.08, -0.12)),),
+        (5, 10, 20), frozenset(_SHOCK),
+    ),
+    Family(
+        "quiet_pullback", "Quiet pullback",
+        "low-volume declines reflect absent sellers rather than new information",
+        HypothesisType.MEAN_REVERSION,
+        (
+            (FeatureName.VOLUME_ZSCORE_30D, LT, (-1.0, -1.5)),
+            (FeatureName.RETURN_5D, LT, (-0.03, -0.05)),
+        ),
+        (5, 10), frozenset(_LOW_VOL),
+    ),
+    Family(
+        "short_term_continuation", "Short-term continuation",
+        "strong weekly gains attract follow-on buying",
+        HypothesisType.MOMENTUM,
+        ((FeatureName.RETURN_5D, GT, (0.05, 0.08)),),
+        (5, 10), frozenset(_MOM),
+    ),
+    Family(
+        "trend_following", "Trend following",
+        "a month of gains above the moving average signals persistent demand",
+        HypothesisType.MOMENTUM,
+        (
+            (FeatureName.RETURN_20D, GT, (0.08, 0.12, 0.18)),
+            (FeatureName.PRICE_VS_SMA_20, GT, (0.0,)),
+        ),
+        (10, 20), frozenset(_MOM),
+    ),
+    Family(
+        "low_vol_uptrend", "Low-volatility uptrend",
+        "steady, calm advances are under-reacted to and persist",
+        HypothesisType.MOMENTUM,
+        (
+            (FeatureName.RETURN_20D, GT, (0.03, 0.06)),
+            (FeatureName.VOLATILITY_20D, LT, (0.20, 0.30)),
+        ),
+        (10, 20), frozenset({AnomalyType.MOMENTUM, *_LOW_VOL}),
+    ),
+    Family(
+        "volume_breakout", "Volume breakout",
+        "up days on unusually heavy volume reveal informed buying",
+        HypothesisType.VOLUME_CONFIRMED_MOMENTUM,
+        (
+            (FeatureName.VOLUME_ZSCORE_30D, GT, (2.0, 3.0)),
+            (FeatureName.RETURN_1D, GT, (0.02, 0.04)),
+        ),
+        (5, 10, 20), frozenset(_HIGH_VOL | _MOM),
+    ),
+    Family(
+        "volume_trend_confirmation", "Volume-confirmed trend",
+        "monthly uptrends backed by rising volume are more durable",
+        HypothesisType.VOLUME_CONFIRMED_MOMENTUM,
+        (
+            (FeatureName.VOLUME_ZSCORE_30D, GT, (1.5, 2.5)),
+            (FeatureName.RETURN_20D, GT, (0.05, 0.10)),
+        ),
+        (10, 20), frozenset(_HIGH_VOL | _MOM),
+    ),
+)
+
+SCOPES = ("single", "sector", "market")
+
+
+@dataclass
+class Seed:
+    """What triggered an idea: one opportunity (or anomaly)."""
+
+    symbol: str
+    types: set[AnomalyType]
+    metrics: dict[str, float]
+    severity: float
+    anomaly_ids: list[UUID]
+    summary: str
+    opportunity: ResearchOpportunity | None = None
+    anomalies: list[MarketAnomaly] = field(default_factory=list)
+
+    @classmethod
+    def from_opportunity(cls, opp: ResearchOpportunity) -> Seed:
+        return cls(
+            symbol=opp.symbol.upper(),
+            types=set(opp.source_anomaly_types),
+            metrics={k: float(v) for k, v in (opp.supporting_metrics or {}).items()},
+            severity=opp.opportunity_score / 100.0,
+            anomaly_ids=list(opp.anomaly_ids),
+            summary=opp.summary,
+            opportunity=opp,
+        )
+
+    @classmethod
+    def from_anomaly(cls, a: MarketAnomaly) -> Seed:
+        return cls(
+            symbol=a.symbol.upper(),
+            types={a.anomaly_type},
+            metrics={k: float(v) for k, v in (a.supporting_metrics or {}).items()},
+            severity=a.severity,
+            anomaly_ids=[a.anomaly_id],
+            summary=a.description,
+            anomalies=[a],
+        )
+
+
+@dataclass
+class Candidate:
+    seed: Seed
+    family: Family
+    thresholds: tuple[float, ...]
+    horizon: int
+    scope: str
+    universe: list[str]
+    scope_label: str
+    hypothesis: Hypothesis
+    vector: np.ndarray
+    relevance: float
+    novelty: float = 0.0
+
+    @property
+    def score(self) -> float:
+        return NOVELTY_WEIGHT * self.novelty + RELEVANCE_WEIGHT * self.relevance
+
+    @property
+    def tiebreak(self) -> str:
+        key = f"{self.seed.symbol}|{self.family.key}|{self.thresholds}|{self.horizon}|{self.scope}"
+        return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _fmt(feature: FeatureName, value: float) -> str:
+    if feature in _PCT_FEATURES:
+        return f"{value * 100:+.0f}%" if value else "0%"
+    return f"{value:+.1f}"
+
+
+def _describe(conds: list[SignalCondition]) -> str:
+    parts = []
+    for c in conds:
+        word = "above" if c.operator == GT else "below"
+        parts.append(f"{_FEATURE_TEXT[c.feature]} {word} {_fmt(c.feature, c.value)}")
+    return " and ".join(parts)
+
+
+def _short(conds: list[SignalCondition]) -> str:
+    abbrev = {
+        FeatureName.RETURN_1D: "1d",
+        FeatureName.RETURN_5D: "5d",
+        FeatureName.RETURN_20D: "20d",
+        FeatureName.VOLATILITY_20D: "vol",
+        FeatureName.VOLUME_ZSCORE_30D: "volume z",
+        FeatureName.PRICE_VS_SMA_20: "vs SMA20",
+    }
+    return ", ".join(
+        f"{abbrev[c.feature]} {'>' if c.operator == GT else '<'} {_fmt(c.feature, c.value)}"
+        for c in conds
+    )
+
+
+def _relevance(seed: Seed, family: Family, conds: list[SignalCondition]) -> float | None:
+    """0..1 fit with the triggering signals; None when the rule contradicts them."""
+    known = satisfied = 0
+    for c in conds:
+        key = _METRIC_KEY.get(c.feature)
+        if key is None or key not in seed.metrics:
+            continue
+        x = seed.metrics[key]
+        known += 1
+        holds = x > c.value if c.operator == GT else x < c.value
+        if holds:
+            satisfied += 1
+        elif (c.operator == GT and c.value >= 0 and x < 0) or (
+            c.operator == LT and c.value <= 0 and x > 0
+        ):
+            return None  # Opposite sign: the story doesn't match this stock.
+    fit = satisfied / known if known else 0.4
+    affinity = 1.0 if seed.types & family.affinity else 0.0
+    return 0.6 * fit + 0.4 * affinity
+
+
+def _scopes(
+    symbol: str, sectors: dict[str, str]
+) -> list[tuple[str, list[str], str]]:
+    out: list[tuple[str, list[str], str]] = [("single", [symbol], symbol)]
+    sector = sectors.get(symbol)
+    if sector:
+        peers = sorted(s for s, sec in sectors.items() if sec == sector and s != symbol)
+        if len(peers) + 1 >= MIN_SECTOR_SIZE:
+            out.append(("sector", [symbol, *peers], f"{sector} sector ({len(peers) + 1} stocks)"))
+    if len(sectors) >= MIN_SECTOR_SIZE:
+        others = sorted(s for s in sectors if s != symbol)
+        out.append(("market", [symbol, *others], f"S&P 500 ({len(others) + 1} stocks)"))
+    return out
+
+
+def build_candidates(seed: Seed, sectors: dict[str, str]) -> list[Candidate]:
+    from app.agents.memory.agent import bag_of_words_embedding
+    from app.services.hypothesis_validation import validate_hypothesis_consistency
+
+    out: list[Candidate] = []
+    scopes = _scopes(seed.symbol, sectors)
+    for fam in FAMILIES:
+        grids = [c[2] for c in fam.conditions]
+        for thresholds in product(*grids):
+            conds = [
+                SignalCondition(feature=f, operator=op, value=float(v))
+                for (f, op, _), v in zip(fam.conditions, thresholds)
+            ]
+            rel = _relevance(seed, fam, conds)
+            if rel is None:
+                continue
+            for horizon, (scope, universe, scope_label) in product(fam.horizons, scopes):
+                where = (
+                    f"{seed.symbol}"
+                    if scope == "single"
+                    else f"stocks in the {scope_label}"
+                )
+                statement = (
+                    f"{fam.label}: when the {_describe(conds)}, {where} may outperform "
+                    f"SPY over the next {horizon} trading days, because {fam.story}. "
+                    f"Long-only, {horizon}-day hold, tested on {scope} scope."
+                )
+                h = Hypothesis(
+                    title=f"{fam.label} ({_short(conds)}; {horizon}d) — {scope_label}",
+                    hypothesis_statement=statement,
+                    rationale=f"Triggered by {seed.symbol}: {seed.summary}",
+                    hypothesis_type=fam.htype,
+                    asset_universe=universe,
+                    signal_conditions=conds,
+                    expected_behavior=(
+                        f"Positive mean excess return vs SPY over {horizon} trading days "
+                        "after the signal (research hypothesis only)."
+                    ),
+                    holding_period=horizon,
+                    benchmark="SPY",
+                    confidence=min(0.85, max(0.4, seed.severity)),
+                    source_anomalies=list(seed.anomaly_ids),
+                    source_opportunity_id=(
+                        seed.opportunity.opportunity_id if seed.opportunity else None
+                    ),
+                    research_question=(
+                        f"Across {where}, does a {_describe(conds)} predict excess "
+                        f"returns over {horizon} days?"
+                    ),
+                )
+                ok, _ = validate_hypothesis_consistency(
+                    h, opportunity=seed.opportunity, anomalies=seed.anomalies or None
+                )
+                if not ok:
+                    continue
+                out.append(
+                    Candidate(
+                        seed=seed, family=fam, thresholds=tuple(thresholds),
+                        horizon=horizon, scope=scope, universe=universe,
+                        scope_label=scope_label, hypothesis=h,
+                        vector=np.asarray(bag_of_words_embedding(statement), dtype=float),
+                        relevance=rel,
+                    )
+                )
+    return out
+
+
+async def load_memory_vectors(session: AsyncSession) -> np.ndarray:
+    """Every stored hash-embedding (same space the memory agent compares in)."""
+    from app.agents.memory.agent import FALLBACK_MODEL
+    from app.db.models import HypothesisEmbedding
+
+    rows = (
+        await session.execute(
+            select(HypothesisEmbedding.embedding).where(
+                HypothesisEmbedding.model == FALLBACK_MODEL
+            )
+        )
+    ).scalars().all()
+    vecs = [list(r) for r in rows if r]
+    if not vecs:
+        return np.zeros((0, 0))
+    dim = min(len(v) for v in vecs)
+    return np.asarray([v[:dim] for v in vecs], dtype=float)
+
+
+def _max_similarity(vec: np.ndarray, bank: np.ndarray) -> float:
+    if bank.size == 0:
+        return 0.0
+    v = vec[: bank.shape[1]]
+    return float(np.max(bank @ v))  # vectors are L2-normalised
+
+
+def select_novel(
+    seeds: list[Seed],
+    sectors: dict[str, str],
+    memory: np.ndarray,
+    max_hypotheses: int,
+) -> list[Candidate]:
+    """One idea per seed, greedily choosing the most novel relevant candidate.
+
+    Each pick joins the comparison bank, so later picks in the same batch also
+    avoid repeating it.
+    """
+    bank = memory
+    chosen: list[Candidate] = []
+    used_family_scope: set[tuple[str, str]] = set()
+    market_wide = 0
+    for seed in seeds:
+        if len(chosen) >= max_hypotheses:
+            break
+        cands = build_candidates(seed, sectors)
+        best: Candidate | None = None
+        for c in cands:
+            if (c.family.key, c.scope) in used_family_scope:
+                continue
+            if c.scope == "market" and market_wide >= MAX_MARKET_WIDE_PER_BATCH:
+                continue
+            c.novelty = 1.0 - _max_similarity(c.vector, bank)
+            if best is None or (c.score, c.tiebreak) > (best.score, best.tiebreak):
+                best = c
+        if best is None:
+            continue
+        chosen.append(best)
+        used_family_scope.add((best.family.key, best.scope))
+        market_wide += best.scope == "market"
+        row = best.vector[: bank.shape[1]] if bank.size else best.vector
+        bank = np.vstack([bank, row]) if bank.size else row[None, :]
+    return chosen
+
+
+async def generate_novel_hypotheses(
+    session: AsyncSession,
+    *,
+    opportunities: list[ResearchOpportunity],
+    anomalies: list[MarketAnomaly],
+    max_hypotheses: int,
+) -> list[Hypothesis]:
+    from app.services.universe import get_sector_map
+
+    seeds = (
+        [Seed.from_opportunity(o) for o in opportunities]
+        if opportunities
+        else [Seed.from_anomaly(a) for a in anomalies]
+    )
+    sectors = {k.upper(): v for k, v in get_sector_map().items()}
+    memory = await load_memory_vectors(session)
+    chosen = select_novel(seeds, sectors, memory, max_hypotheses)
+    return [c.hypothesis for c in chosen]

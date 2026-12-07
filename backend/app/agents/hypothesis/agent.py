@@ -337,6 +337,22 @@ class HypothesisGenerationAgent:
                 logger.warning("hypothesis_llm_failed_falling_back", error=str(exc))
                 hypotheses = []
 
+        used_generator = False
+        if not hypotheses:
+            try:
+                from app.services.idea_generator import generate_novel_hypotheses
+
+                hypotheses = await generate_novel_hypotheses(
+                    session,
+                    opportunities=opportunities,
+                    anomalies=anomalies,
+                    max_hypotheses=request.max_hypotheses,
+                )
+                used_generator = bool(hypotheses)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("idea_generator_failed_using_templates", error=str(exc))
+                hypotheses = []
+
         if not hypotheses:
             if top_opps:
                 for opp in top_opps[: request.max_hypotheses]:
@@ -351,6 +367,7 @@ class HypothesisGenerationAgent:
             "hypotheses_generated",
             count=len(batch.hypotheses),
             used_llm=used_llm,
+            used_idea_generator=used_generator,
             from_opportunities=bool(top_opps),
         )
 

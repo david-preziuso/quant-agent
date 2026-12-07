@@ -1,0 +1,30 @@
+"""Backtest methodology versioning.
+
+Bump METHODOLOGY_VERSION whenever a change makes earlier backtest results
+non-comparable (data, universe, benchmark alignment, gates). Research Memory
+treats evidence from an older version as stale: a matching idea is re-tested
+under the current methodology instead of being rejected as a duplicate.
+
+History:
+  1 (implicit, unstamped) - <= 3-year single-asset backtests, unadjusted prices.
+  2 - 15-year dividend-adjusted data, S&P 500 universe, open-aligned benchmark,
+      robustness + multiple-testing gates, excess-return deflated Sharpe.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+METHODOLOGY_VERSION = 2
+
+
+def methodology_version(metrics: dict[str, Any] | None) -> int:
+    """Version a stored backtest was computed under (unstamped = 1)."""
+    try:
+        return int((metrics or {}).get("methodology_version") or 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def is_current(metrics: dict[str, Any] | None) -> bool:
+    return methodology_version(metrics) >= METHODOLOGY_VERSION

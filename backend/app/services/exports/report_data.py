@@ -103,6 +103,7 @@ class ExperimentSection(BaseModel):
     # When true, equity/metrics came from a prior near-duplicate in research memory
     equity_from_memory: bool = False
     memory_source_title: str | None = None
+    memory_source_symbol: str | None = None
     memory_action: str | None = None
     unresolved_reason: str | None = None
     memory_follow_up_title: str | None = None
@@ -301,6 +302,7 @@ async def build_research_report_data(
         equity: list[dict[str, Any]] = []
         equity_from_memory = False
         memory_source_title: str | None = None
+        memory_source_symbol: str | None = None
         # Canonical display fields — never mix current-run narrative with prior metrics
         display_title = h.title
         display_statement = str(payload.get("hypothesis_statement") or "")
@@ -317,7 +319,6 @@ async def build_research_report_data(
         outcome = h.pipeline_outcome or ""
         memory_hit = outcome in memory_outcomes
         dup_note = None
-        similar = mem.get("similar_hypothesis_ids") or mem.get("duplicate_hypothesis_ids") or []
         dup_id = _dup_id_for(h)
         if memory_hit:
             dup_note = (
@@ -345,15 +346,13 @@ async def build_research_report_data(
                 prior = prior_by_id[dup_id]
                 prior_payload = prior.payload or {}
                 equity_from_memory = True
+                # Title, statement and symbol stay this hypothesis's own; the
+                # reused chart/metrics are attributed to the prior via
+                # memory_source_title and duplicate_hypothesis_id.
                 memory_source_title = prior.title
-                display_title = prior.title
-                display_statement = str(
-                    prior_payload.get("hypothesis_statement") or prior.title
-                )
                 prior_universe = list(prior_payload.get("asset_universe") or [])
                 if prior_universe:
-                    display_universe = prior_universe
-                    display_symbol = prior_universe[0]
+                    memory_source_symbol = prior_universe[0]
                 if prior.backtest_result and prior.backtest_result.equity_curve:
                     equity = list(prior.backtest_result.equity_curve or [])
                 if metrics is None and prior.backtest_result and prior.backtest_result.metrics:
@@ -520,6 +519,7 @@ async def build_research_report_data(
                 equity_curve=equity,
                 equity_from_memory=equity_from_memory,
                 memory_source_title=memory_source_title,
+                memory_source_symbol=memory_source_symbol,
                 memory_action=mem.get("action"),
                 unresolved_reason=mem.get("unresolved_reason"),
                 memory_follow_up_title=mem.get("follow_up_title"),
