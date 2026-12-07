@@ -129,6 +129,26 @@ def evaluate_evidence_gates(
                 "unique_assets": unique,
             },
         )
+    pit = metrics.point_in_time_universe or {}
+    if pit:
+        cov = float(pit.get("member_day_coverage") or 0.0)
+        former = int(pit.get("former_members_in_window") or 0)
+        former_ok = int(pit.get("former_members_with_data") or 0)
+        sample = sample.model_copy(
+            update={
+                "detail": (
+                    f"{sample.detail} Point-in-time index membership; price data for "
+                    f"{former_ok}/{former} former members, {cov:.0%} of member-days covered."
+                ),
+                "metrics": {**sample.metrics, "member_day_coverage": cov},
+            }
+        )
+        if cov < 0.95:
+            # Missing members are mostly acquired or failed companies: results
+            # may still be biased toward survivors.
+            flags.append("RESIDUAL_SURVIVORSHIP_BIAS")
+    elif metrics.universe_survivorship_biased and unique >= 5:
+        flags.append("SURVIVORSHIP_BIASED_UNIVERSE")
     gates.append(sample)
 
     sample_blocks_inference = (

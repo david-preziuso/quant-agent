@@ -1,11 +1,16 @@
-# Default research universe: current S&P 500 members + broad/sector ETFs.
-# Members come from sp500.yaml (regenerate with backend/scripts/refresh_sp500.py).
-# NOTE: current membership only, so results carry survivorship bias.
+# Default research universe: S&P 500 members + broad/sector ETFs.
+# Current members come from sp500.yaml; sp500_history.yaml holds point-in-time
+# membership so multi-stock backtests only trade a stock while it was actually
+# in the index, and include former members (regenerate both with
+# backend/scripts/refresh_sp500.py). Former members with no free price data
+# (most acquired or bankrupt companies) are still missing; results report the
+# coverage.
 # For a fast 30-symbol dev universe use config/universe_mvp.yaml.
 name: sp500_plus_etfs
 benchmark: SPY
 lookback_days: 252
 members_file: sp500.yaml
+history_file: sp500_history.yaml
 symbols:
   - SPY
   - QQQ

@@ -9,13 +9,16 @@ History:
   1 (implicit, unstamped) - <= 3-year single-asset backtests, unadjusted prices.
   2 - 15-year dividend-adjusted data, S&P 500 universe, open-aligned benchmark,
       robustness + multiple-testing gates, excess-return deflated Sharpe.
+  3 - Point-in-time S&P 500 membership: multi-stock tests trade a stock only
+      while it was in the index, and index-wide tests include former members
+      (where price data exists).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-METHODOLOGY_VERSION = 2
+METHODOLOGY_VERSION = 3
 
 
 def methodology_version(metrics: dict[str, Any] | None) -> int:

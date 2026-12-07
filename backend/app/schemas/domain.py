@@ -418,6 +418,9 @@ class PerformanceMetrics(BaseModel):
     stored_trade_count: int | None = None
     sector_breakdown: dict[str, dict[str, float]] | None = None
     universe_survivorship_biased: bool | None = None
+    # Point-in-time universe summary: members/former members in window, how many
+    # have price data, and the share of member-days covered.
+    point_in_time_universe: dict[str, float] | None = None
     # See app/services/methodology.py; unstamped results are version 1.
     methodology_version: int | None = None
     model_config = {"extra": "allow"}

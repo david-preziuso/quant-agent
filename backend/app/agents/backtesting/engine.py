@@ -22,6 +22,9 @@ from app.services.features import enrich_ohlcv
 from app.services.metrics import compute_performance_metrics
 
 
+INDEX_MEMBER_COLUMN = "index_member"
+
+
 def feature_column(feature: FeatureName) -> str:
     """Map FeatureName enum to enrich_ohlcv column name."""
     return feature.value.lower()
@@ -94,7 +97,11 @@ def rules_mask(frame: pd.DataFrame, conditions: list[SignalCondition], logic: st
                 m = np.zeros(n, dtype=bool)
         masks.append(m & ok)
     stacked = np.vstack(masks)
-    return stacked.any(axis=0) if logic.upper() == "OR" else stacked.all(axis=0)
+    out = stacked.any(axis=0) if logic.upper() == "OR" else stacked.all(axis=0)
+    # Point-in-time universe: no signal on dates the asset was outside the index.
+    if INDEX_MEMBER_COLUMN in frame.columns:
+        out = out & frame[INDEX_MEMBER_COLUMN].fillna(False).to_numpy(dtype=bool)
+    return out
 
 
 def _entry_price(frame: pd.DataFrame, idx: int) -> float | None:

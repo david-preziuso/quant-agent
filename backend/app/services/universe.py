@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import pandas as pd
 import yaml
 
 from app.config import get_settings
@@ -61,3 +64,75 @@ def get_sector_map(path: Path | None = None) -> dict[str, str]:
         return dict(load_universe(path).get("sectors") or {})
     except (FileNotFoundError, ValueError):
         return {}
+
+
+# --------------------------------------------------------------------------
+# Point-in-time index membership (survivorship-bias control)
+# --------------------------------------------------------------------------
+
+
+class Membership:
+    """Which tickers were in the index on which dates.
+
+    Intervals are [start, end): ``None`` start = before the earliest recorded
+    change, ``None`` end = still a member.
+    """
+
+    def __init__(self, intervals: dict[str, list[tuple[date | None, date | None]]]):
+        self.intervals = {k.upper(): v for k, v in intervals.items()}
+
+    def __contains__(self, ticker: str) -> bool:
+        return ticker.upper() in self.intervals
+
+    def is_member(self, ticker: str, d: date) -> bool:
+        return any(
+            (s is None or s <= d) and (e is None or d < e)
+            for s, e in self.intervals.get(ticker.upper(), [])
+        )
+
+    def members_between(self, start: date, end: date) -> list[str]:
+        """Every ticker that was a member at any point in [start, end]."""
+        return sorted(
+            t
+            for t, spans in self.intervals.items()
+            if any((s is None or s <= end) and (e is None or e > start) for s, e in spans)
+        )
+
+    def mask(self, ticker: str, index) -> np.ndarray:
+        """Boolean membership for each date in a DatetimeIndex / date index."""
+        days = pd.DatetimeIndex(pd.to_datetime(index)).normalize()
+        out = np.zeros(len(days), dtype=bool)
+        for s, e in self.intervals.get(ticker.upper(), []):
+            lo = np.ones(len(days), dtype=bool) if s is None else days >= pd.Timestamp(s)
+            hi = np.ones(len(days), dtype=bool) if e is None else days < pd.Timestamp(e)
+            out |= lo & hi
+        return out
+
+
+@lru_cache(maxsize=4)
+def _load_membership(history_path: Path, mtime: float) -> Membership:
+    with history_path.open() as f:
+        doc = yaml.safe_load(f) or {}
+
+    def _d(v):
+        return None if v in (None, "") else date.fromisoformat(str(v)[:10])
+
+    return Membership(
+        {t: [(_d(s), _d(e)) for s, e in spans] for t, spans in (doc.get("intervals") or {}).items()}
+    )
+
+
+def get_membership(path: Path | None = None) -> Membership | None:
+    """Point-in-time membership for the configured universe, if it has a history file."""
+    try:
+        config_path = _resolve(path)
+        data = load_universe(path)
+    except (FileNotFoundError, ValueError):
+        return None
+    name = data.get("history_file")
+    if not name:
+        return None
+    hp = config_path.parent / str(name)
+    if not hp.exists():
+        return None
+    return _load_membership(hp, hp.stat().st_mtime)
