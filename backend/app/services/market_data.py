@@ -249,6 +249,10 @@ _CLOSE_TOL = 5e-4
 _ADJ_RATIO_TOL = 2e-4
 # Symbols per provider request.
 _DOWNLOAD_BATCH = 100
+# A ticker the provider returned no data for (delisted / acquired) is not
+# requested again for this long; nor is one whose bars stopped long ago.
+_UNAVAILABLE_RETRY = timedelta(days=30)
+_STALE_AFTER = timedelta(days=30)
 
 
 def _history_restated(stored: pd.DataFrame, fetched: pd.DataFrame) -> bool:
@@ -329,10 +333,23 @@ async def sync_bars(
             )
         ).one()
         covered_from = sym.bars_synced_from or first
+        synced_at = _as_utc(sym.bars_synced_at)
+        recently_checked = synced_at is not None and now - synced_at < _UNAVAILABLE_RETRY
+        if last is None and recently_checked and covered_from is not None and covered_from <= start:
+            actions[key] = "unavailable"  # provider had nothing last time
+            continue
+        if (
+            last is not None
+            and recently_checked
+            and synced_at.date() - last > _STALE_AFTER
+            and covered_from is not None
+            and covered_from <= start
+        ):
+            actions[key] = "inactive"  # stopped trading; nothing new to fetch
+            continue
         if last is None or covered_from is None or covered_from > start:
             full[key] = min(start, covered_from) if covered_from else start
             continue
-        synced_at = _as_utc(sym.bars_synced_at)
         if last_session is None or (
             synced_at is not None and synced_at >= last_session[1] + _PUBLISH_DELAY
         ) or last >= end:
@@ -340,16 +357,33 @@ async def sync_bars(
             continue
         incremental[key] = (last, covered_from)
 
+    errored: set[str] = set()
+
     async def _download(keys: list[str], from_date: date) -> dict[str, pd.DataFrame]:
         # Batches keep each provider request a manageable size.
         got: dict[str, pd.DataFrame] = {}
         for i in range(0, len(keys), _DOWNLOAD_BATCH):
             batch = keys[i : i + _DOWNLOAD_BATCH]
             try:
-                got.update(fetch_ohlcv(batch, as_of=end, downloader=downloader, start=from_date))
+                fetched = fetch_ohlcv(batch, as_of=end, downloader=downloader, start=from_date)
+                if not any(f is not None and not f.empty for f in fetched.values()):
+                    # Nothing at all for the batch: likely a provider outage or
+                    # rate limit, so don't conclude any ticker is gone.
+                    errored.update(batch)
+                got.update(fetched)
             except Exception as exc:  # network/provider failure: keep what we have
+                errored.update(batch)
                 logger.warning("market_data_fetch_failed", symbols=batch, error=str(exc))
         return got
+
+    def _mark_checked(key: str, from_date: date | None) -> None:
+        """Provider answered but had no bars: remember, unless it was an error."""
+        if key in errored:
+            return
+        sym = symbols[key]
+        if from_date is not None and (sym.bars_synced_from is None or from_date < sym.bars_synced_from):
+            sym.bars_synced_from = from_date
+        sym.bars_synced_at = now
 
     if incremental:
         overlap_from = min(v[0] for v in incremental.values()) - timedelta(days=_OVERLAP_DAYS)
@@ -358,6 +392,7 @@ async def sync_bars(
             frame = fetched.get(key)
             if frame is None or frame.empty:
                 actions[key] = "failed"
+                _mark_checked(key, None)
                 continue
             sym = symbols[key]
             seam_from = last - timedelta(days=_OVERLAP_DAYS)
@@ -381,6 +416,7 @@ async def sync_bars(
             frame = fetched.get(key)
             if frame is None or frame.empty:
                 actions[key] = "failed"
+                _mark_checked(key, from_date)
                 continue
             sym = symbols[key]
             await _replace_bars(session, sym, frame, from_date=None)

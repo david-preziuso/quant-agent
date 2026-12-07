@@ -52,6 +52,74 @@ def _return_distribution(equity_curve) -> dict:
     }
 
 
+# A plan holding at least this share of the index's current members is an
+# index-wide test, so former members belong in it too.
+INDEX_WIDE_SHARE = 0.95
+
+
+def _expand_index_universe(plan, membership):
+    """Add former members to an index-wide universe (survivorship control)."""
+    current = {t for t in membership.intervals if membership.is_member(t, plan.backtest_end)}
+    universe = [s.upper() for s in plan.asset_universe]
+    if not current or len(current & set(universe)) < INDEX_WIDE_SHARE * len(current):
+        return plan
+    former = [
+        t
+        for t in membership.members_between(plan.backtest_start, plan.backtest_end)
+        if t not in current
+    ]
+    expanded = list(dict.fromkeys([*universe, *former]))
+    if len(expanded) == len(universe):
+        return plan
+    return plan.model_copy(update={"asset_universe": expanded})
+
+
+def _apply_point_in_time(asset_bars, universe, membership, start, end):
+    """Tag each bar with index membership and measure price-data coverage.
+
+    Returns (tagged bars, summary). Tickers not in the membership history
+    (ETFs, non-index symbols) are left untouched.
+    """
+    import pandas as pd
+
+    from app.agents.backtesting.engine import INDEX_MEMBER_COLUMN
+
+    days = pd.bdate_range(start, end)
+    tagged = dict(asset_bars)
+    expected = covered = 0
+    members_in_window = with_data = 0
+    former_in_window = former_with_data = 0
+    for sym in dict.fromkeys(s.upper() for s in universe):
+        if sym not in membership:
+            continue
+        member_days = membership.mask(sym, days)
+        n_member = int(member_days.sum())
+        if n_member == 0:
+            continue
+        members_in_window += 1
+        is_former = not membership.is_member(sym, end)
+        former_in_window += is_former
+        expected += n_member
+        frame = asset_bars.get(sym)
+        if frame is None or frame.empty:
+            continue
+        with_data += 1
+        former_with_data += is_former
+        have = days.isin(pd.DatetimeIndex(pd.to_datetime(frame.index)).normalize())
+        covered += int((member_days & have).sum())
+        out = frame.copy()
+        out[INDEX_MEMBER_COLUMN] = membership.mask(sym, out.index)
+        tagged[sym] = out
+    summary = {
+        "members_in_window": members_in_window,
+        "members_with_data": with_data,
+        "former_members_in_window": former_in_window,
+        "former_members_with_data": former_with_data,
+        "member_day_coverage": (covered / expected) if expected else 1.0,
+    }
+    return tagged, summary
+
+
 def _cost_scenario_metrics(plan, asset_bars, curve_trades, benchmark_frame):
     """Re-mark the portfolio curve at 0 bps (gross) and each scenario cost."""
     from app.agents.backtesting.engine import build_equity_curves
@@ -94,6 +162,14 @@ class BacktestingAgent:
         )
         from app.services.oos_validation import apply_oos_split_to_plan
 
+        membership = None
+        if len(plan.asset_universe) >= 5:
+            from app.services.universe import get_membership
+
+            membership = get_membership()
+        if membership is not None:
+            plan = _expand_index_universe(plan, membership)
+
         symbols = list(
             dict.fromkeys([*(s.upper() for s in plan.asset_universe), plan.benchmark.upper()])
         )
@@ -116,6 +192,19 @@ class BacktestingAgent:
         }
         bench_key = plan.benchmark.upper()
         benchmark_frame = bars.get(bench_key)
+
+        # Point-in-time universe: multi-stock tests only trade a stock while it
+        # was actually in the index (no buying today's winners before they
+        # joined), and former members are included where data exists.
+        pit = None
+        if membership is not None:
+            asset_bars, pit = _apply_point_in_time(
+                asset_bars,
+                list(plan.asset_universe),
+                membership,
+                plan.backtest_start,
+                plan.backtest_end,
+            )
 
         working_plan = plan
         if plan.validation_stage in {
@@ -298,10 +387,15 @@ class BacktestingAgent:
             survivorship = bool(load_universe().get("survivorship_biased", True))
         except (FileNotFoundError, ValueError):
             survivorship = True
+        if pit is not None:
+            # Membership is point-in-time; residual bias = member-days we have no
+            # prices for (mostly acquired or bankrupt companies).
+            survivorship = pit["member_day_coverage"] < 0.995
         metrics = metrics.model_copy(
             update={
                 "sector_breakdown": robust["sector_breakdown"] or None,
                 "universe_survivorship_biased": survivorship,
+                "point_in_time_universe": pit,
                 "rolling_windows": robust["rolling_windows"],
                 "regime_breakdown": robust["regime_breakdown"],
                 "robustness_summary": robust["robustness_summary"],
