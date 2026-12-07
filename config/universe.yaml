@@ -11,6 +11,9 @@ benchmark: SPY
 lookback_days: 252
 members_file: sp500.yaml
 history_file: sp500_history.yaml
+# Sectors for former members (backend/scripts/backfill_former_sectors.py), so
+# sector-level tests include them too.
+former_sectors_file: sp500_former_sectors.yaml
 symbols:
   - SPY
   - QQQ

@@ -29,6 +29,9 @@ _SIGNAL_INPUT_KEYS = (
     "volume_zscore_30d",
     "volatility_20d",
     "abs_return_1d",
+    "dist_52w_high",
+    "gap_open",
+    "sector_rel_return_20d",
 )
 
 

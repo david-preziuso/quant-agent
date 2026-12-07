@@ -9,7 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.backtesting.engine import backtest_result_metrics, run_backtest
 from app.db.models import BacktestResultRecord
 from app.logging_config import get_logger
-from app.schemas.domain import BacktestResult, ExperimentMode, ResearchPlan, ValidationStage
+from app.schemas.domain import (
+    BacktestResult,
+    ExperimentMode,
+    FeatureName,
+    ResearchPlan,
+    ValidationStage,
+)
 from app.services.market_data import Downloader, ingest_universe
 from app.services.methodology import METHODOLOGY_VERSION
 
@@ -210,6 +216,13 @@ class BacktestingAgent:
         from app.services.features import enrich_ohlcv
 
         asset_bars = {s: enrich_ohlcv(f.sort_index()) for s, f in asset_bars.items()}
+        if FeatureName.SECTOR_REL_RETURN_20D in set(plan.required_features) or any(
+            c.feature == FeatureName.SECTOR_REL_RETURN_20D for c in plan.entry_rules.conditions
+        ):
+            from app.services.features import add_sector_relative_returns
+            from app.services.universe import get_sector_map as _sectors
+
+            asset_bars = add_sector_relative_returns(asset_bars, _sectors())
 
         working_plan = plan
         if plan.validation_stage in {

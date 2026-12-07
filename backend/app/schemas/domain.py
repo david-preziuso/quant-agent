@@ -201,6 +201,13 @@ class FeatureName(StrEnum):
     SMA_50 = "SMA_50"
     PRICE_VS_SMA_20 = "PRICE_VS_SMA_20"
     ABS_RETURN_1D = "ABS_RETURN_1D"
+    # Close relative to the highest close of the past 52 weeks (<= 0).
+    DIST_52W_HIGH = "DIST_52W_HIGH"
+    # Overnight gap: today's open vs yesterday's close.
+    GAP_OPEN = "GAP_OPEN"
+    # 20-day return minus the median 20-day return of same-sector index
+    # members on that date (multi-stock tests only).
+    SECTOR_REL_RETURN_20D = "SECTOR_REL_RETURN_20D"
 
 
 # ---------------------------------------------------------------------------

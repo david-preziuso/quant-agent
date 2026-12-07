@@ -17,7 +17,16 @@ FEATURE_COLUMNS = (
     "sma_50",
     "price_vs_sma_20",
     "volume_zscore_30d",
+    "dist_52w_high",
+    "gap_open",
 )
+
+# Trading days in the 52-week window; min periods keep the feature defined
+# within the backtest's ~227-trading-day warm-up.
+WINDOW_52W = 252
+MIN_PERIODS_52W = 200
+SECTOR_REL_COLUMN = "sector_rel_return_20d"
+MIN_SECTOR_PEERS = 5
 
 
 def enrich_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
@@ -47,4 +56,53 @@ def enrich_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
     vol_std = volume.rolling(30, min_periods=15).std()
     out["volume_zscore_30d"] = (volume - vol_mean) / vol_std.replace(0, np.nan)
 
+    high_52w = close.rolling(WINDOW_52W, min_periods=MIN_PERIODS_52W).max()
+    out["dist_52w_high"] = close / high_52w - 1.0
+    if "open" in out.columns:
+        out["gap_open"] = out["open"].astype(float) / close.shift(1) - 1.0
+    else:
+        out["gap_open"] = np.nan
+
+    return out
+
+
+def add_sector_relative_returns(
+    frames: dict[str, pd.DataFrame],
+    sectors: dict[str, str],
+    *,
+    member_column: str | None = "index_member",
+) -> dict[str, pd.DataFrame]:
+    """Add ``sector_rel_return_20d``: each stock's 20-day return minus the median
+    20-day return of its sector peers on the same date.
+
+    Cross-sectional, so it needs the enriched frames of the whole universe.
+    Peers are restricted to index members on that date when the frames carry
+    a membership column (point-in-time). Dates with fewer than
+    ``MIN_SECTOR_PEERS`` peers, and stocks without a known sector, get NaN.
+    Only same-day values are used: no look-ahead.
+    """
+    by_sector: dict[str, list[str]] = {}
+    for sym in frames:
+        sec = sectors.get(sym.upper())
+        if sec:
+            by_sector.setdefault(sec, []).append(sym)
+    out = dict(frames)
+    for sec, syms in by_sector.items():
+        cols = {}
+        for sym in syms:
+            f = frames[sym]
+            r = pd.to_numeric(f["return_20d"], errors="coerce")
+            if member_column and member_column in f.columns:
+                r = r.where(f[member_column].fillna(False).astype(bool))
+            cols[sym] = r
+        panel = pd.DataFrame(cols)
+        enough = panel.notna().sum(axis=1) >= MIN_SECTOR_PEERS
+        median = panel.median(axis=1).where(enough)
+        for sym in syms:
+            f = frames[sym]
+            med = median.reindex(f.index)
+            out[sym] = f.assign(**{SECTOR_REL_COLUMN: f["return_20d"] - med})
+    for sym, f in out.items():
+        if SECTOR_REL_COLUMN not in f.columns:
+            out[sym] = f.assign(**{SECTOR_REL_COLUMN: np.nan})
     return out

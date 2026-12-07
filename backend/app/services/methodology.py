@@ -12,13 +12,15 @@ History:
   3 - Point-in-time S&P 500 membership: multi-stock tests trade a stock only
       while it was in the index, and index-wide tests include former members
       (where price data exists).
+  4 - Sector-level tests include former members (sectors from Yahoo profiles);
+      52-week-high, overnight-gap and sector-relative features available.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-METHODOLOGY_VERSION = 3
+METHODOLOGY_VERSION = 4
 
 
 def methodology_version(metrics: dict[str, Any] | None) -> int:
