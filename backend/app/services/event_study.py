@@ -115,6 +115,7 @@ def generate_event_trades_for_symbol(
     allow_overlapping: bool = True,
     record_horizons: set[int] | None = None,
     horizon_stats: dict[int, list[float]] | None = None,
+    benchmark_index: BenchmarkIndex | None = None,
 ) -> list[TradeRecord]:
     """
     Cross-sectional event study: every qualifying signal becomes an event.
@@ -130,7 +131,7 @@ def generate_event_trades_for_symbol(
         return []
     enriched = enrich_ohlcv(frame).sort_index()
     dates = [_as_date(d) for d in enriched.index]
-    bench = (
+    bench = benchmark_index or (
         BenchmarkIndex(benchmark_frame)
         if benchmark_frame is not None and not benchmark_frame.empty
         else None
@@ -548,6 +549,12 @@ def run_event_study(
     hz = horizons or sorted({1, 3, 5, 10, hold})
     all_trades: list[TradeRecord] = []
     stats: dict[int, list[float]] = {}
+    # One benchmark lookup table for the whole universe.
+    bench_index = (
+        BenchmarkIndex(benchmark_frame)
+        if benchmark_frame is not None and not benchmark_frame.empty
+        else None
+    )
     for symbol in asset_universe:
         key = symbol.upper()
         frame = bars_by_symbol.get(key)
@@ -568,6 +575,7 @@ def run_event_study(
                 benchmark_frame=benchmark_frame,
                 record_horizons={hold},
                 horizon_stats=stats,
+                benchmark_index=bench_index,
             )
         )
     all_trades.sort(

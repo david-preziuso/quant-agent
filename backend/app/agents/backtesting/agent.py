@@ -105,11 +105,9 @@ def _apply_point_in_time(asset_bars, universe, membership, start, end):
             continue
         with_data += 1
         former_with_data += is_former
-        have = days.isin(pd.DatetimeIndex(pd.to_datetime(frame.index)).normalize())
-        covered += int((member_days & have).sum())
-        out = frame.copy()
-        out[INDEX_MEMBER_COLUMN] = membership.mask(sym, out.index)
-        tagged[sym] = out
+        frame_days = pd.to_datetime(frame.index).normalize()
+        covered += int((member_days & days.isin(frame_days)).sum())
+        tagged[sym] = frame.assign(**{INDEX_MEMBER_COLUMN: membership.mask(sym, frame_days)})
     summary = {
         "members_in_window": members_in_window,
         "members_with_data": with_data,
@@ -205,6 +203,13 @@ class BacktestingAgent:
                 plan.backtest_start,
                 plan.backtest_end,
             )
+
+        # Compute features once per symbol; the event study, portfolio
+        # simulation and cost scenarios all reuse them (features only look
+        # back in time, so slicing afterwards changes nothing).
+        from app.services.features import enrich_ohlcv
+
+        asset_bars = {s: enrich_ohlcv(f.sort_index()) for s, f in asset_bars.items()}
 
         working_plan = plan
         if plan.validation_stage in {
