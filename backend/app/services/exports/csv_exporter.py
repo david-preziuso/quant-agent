@@ -45,6 +45,8 @@ CSV_COLUMNS: list[str] = [
     "pipeline_outcome",
     "duplicate_similarity",
     "duplicate_hypothesis_id",
+    "duplicate_hypothesis_title",
+    "metrics_source",
     "backtest_status",
     "experiment_design_summary",
     "entry_conditions",
@@ -147,6 +149,12 @@ async def rows_for_research_run(
                 "pipeline_outcome": _s(exp.pipeline_outcome),
                 "duplicate_similarity": _s(exp.duplicate_similarity),
                 "duplicate_hypothesis_id": _s(exp.duplicate_hypothesis_id),
+                "duplicate_hypothesis_title": _s(exp.memory_source_title),
+                "metrics_source": _s(
+                    "PRIOR_EXPERIMENT"
+                    if exp.equity_from_memory
+                    else ("THIS_RUN" if exp.reached_backtest else None)
+                ),
                 "backtest_status": _s(
                     "COMPLETED" if exp.reached_backtest else exp.pipeline_outcome
                 ),

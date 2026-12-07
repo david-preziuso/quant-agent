@@ -356,6 +356,11 @@ def render_research_report_pdf(data: ResearchReportData) -> bytes:
                     else ""
                 )
             )
+            if featured.equity_from_memory and featured.memory_source_title:
+                src = featured.memory_source_title
+                if featured.memory_source_symbol:
+                    src += f" ({featured.memory_source_symbol})"
+                pdf.muted(_safe(_clip(f"Chart and metrics below are from prior experiment: {src}", 180)))
             if featured.unresolved_reason:
                 pdf.body(
                     _clip(f"Why unresolved: {featured.unresolved_reason}", 180),

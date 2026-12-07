@@ -21,8 +21,9 @@ from app.db.models import (
 )
 from app.logging_config import get_logger
 from app.schemas.agents import MemoryDecision, SimilarityQuery
-from app.schemas.domain import Hypothesis, MemoryAction
+from app.schemas.domain import MemoryAction
 from app.services.llm import llm_available
+from app.services.methodology import METHODOLOGY_VERSION, is_current
 from app.services.memory_followup import (
     PriorExperimentEvidence,
     decide_near_duplicate_action,
@@ -212,6 +213,78 @@ async def _lookup_prior_evidence(
     return evidence
 
 
+# Memory-created placeholders: they hold no evidence of their own, only a
+# pointer to the prior experiment they matched.
+_MEMORY_POINTER_STATES = frozenset({"FOLLOW_UP_CREATED", "PROPOSED", "QUEUED"})
+_MAX_POINTER_HOPS = 6
+
+
+def _matched_prior_id(memory_metadata) -> UUID | None:
+    mem = memory_metadata if isinstance(memory_metadata, dict) else {}
+    raw = (
+        (mem.get("similar_hypothesis_ids") or [None])[0]
+        or mem.get("previous_hypothesis_id")
+        or mem.get("duplicate_hypothesis_id")
+    )
+    try:
+        return UUID(str(raw)) if raw else None
+    except ValueError:
+        return None
+
+
+async def _current_evidence_ids(session: AsyncSession, ids: list[UUID]) -> set[UUID]:
+    """Hypotheses whose evidence is current.
+
+    * A backtest counts if it carries the current methodology stamp.
+    * An in-flight hypothesis (generated / being backtested) counts: it will
+      run under the current methodology.
+    * A memory placeholder (FOLLOW_UP_CREATED etc.) has no evidence of its own;
+      follow its pointer to the experiment it matched and judge that instead.
+      Otherwise a placeholder created from old-engine evidence would block the
+      idea forever, since its follow-up may never execute.
+    """
+    from app.db.models import BacktestResultRecord
+    from app.services.experiment_equivalence import is_pending_memory_state
+
+    out: set[UUID] = set()
+    for start in ids:
+        node, seen = start, set()
+        for _ in range(_MAX_POINTER_HOPS):
+            if node is None or node in seen:
+                break
+            seen.add(node)
+            bt = (
+                await session.execute(
+                    select(BacktestResultRecord.metrics).where(
+                        BacktestResultRecord.hypothesis_id == node
+                    )
+                )
+            ).first()
+            if bt is not None:
+                if is_current(bt[0]):
+                    out.add(start)
+                break
+            row = (
+                await session.execute(
+                    select(
+                        HypothesisRecord.pipeline_outcome,
+                        HypothesisRecord.status,
+                        HypothesisRecord.memory_metadata,
+                    ).where(HypothesisRecord.id == node)
+                )
+            ).first()
+            if row is None:
+                break
+            state = (row[0] or row[1] or "").upper()
+            if state in _MEMORY_POINTER_STATES:
+                node = _matched_prior_id(row[2])
+                continue
+            if is_pending_memory_state(state):
+                out.add(start)
+            break
+    return out
+
+
 class ResearchMemoryAgent:
     """Compare new hypotheses to historical embeddings; reason + follow up on near-dupes."""
 
@@ -255,6 +328,20 @@ class ResearchMemoryAgent:
                 similar_run_ids.append(hyp_row.research_run_id)
             scored.append((sim, gen, emb_row.hypothesis_id, hyp_row.research_run_id))
 
+        stale_match: tuple[float, int, UUID, UUID] | None = None
+        if scored:
+            # Near-duplicates only count as "already tested" when their evidence
+            # was produced under the current methodology (or is a pending
+            # follow-up that will be). Older evidence is stale: re-test.
+            dupes = [s for s in scored if s[0] >= SKIP_THRESHOLD]
+            if dupes:
+                current = await _current_evidence_ids(session, [s[2] for s in dupes])
+                fresh = [s for s in dupes if s[2] in current]
+                if not fresh:
+                    stale_match = max(dupes, key=lambda s: s[0])
+                    scored = [s for s in scored if s[0] < SKIP_THRESHOLD]
+                else:
+                    scored = [s for s in scored if s[0] < SKIP_THRESHOLD or s[2] in current]
         if scored:
             max_sim = max(s[0] for s in scored)
             # Among near-best matches, prefer deeper research generations so
@@ -264,7 +351,23 @@ class ResearchMemoryAgent:
                 near, key=lambda s: (s[1], s[0])
             )
 
-        if best_sim >= SKIP_THRESHOLD and best_hyp_id is not None:
+        if stale_match is not None and best_sim < SKIP_THRESHOLD:
+            s_sim, _s_gen, s_hyp, s_run = stale_match
+            decision = MemoryDecision(
+                hypothesis_id=hypothesis.hypothesis_id,
+                action=MemoryAction.PROCEED,
+                similar_hypothesis_ids=similar_hyp_ids or [s_hyp],
+                similar_run_ids=similar_run_ids or [s_run],
+                reason=(
+                    f"Near-duplicate of prior work {s_hyp} (similarity={s_sim:.3f}), but that "
+                    "evidence was produced under an outdated backtest methodology "
+                    f"(current version {METHODOLOGY_VERSION}); re-testing under the current one."
+                ),
+                similarity_score=float(s_sim),
+                previous_hypothesis_id=s_hyp,
+                disposition="RETEST_STALE_EVIDENCE",
+            )
+        elif best_sim >= SKIP_THRESHOLD and best_hyp_id is not None:
             prior = await _lookup_prior_evidence(session, best_hyp_id)
             follow = decide_near_duplicate_action(
                 candidate=hypothesis,
