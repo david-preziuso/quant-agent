@@ -347,10 +347,15 @@ def build_equity_curves(
 
     calendars: list[pd.DatetimeIndex] = []
     normalized: dict[str, pd.DataFrame] = {}
+    traded = {t.symbol.upper() for t in trades}
+    has_benchmark = benchmark_frame is not None and not benchmark_frame.empty
     for sym, frame in bars_by_symbol.items():
         if frame is None or frame.empty:
             continue
-        f = frame.sort_index().copy()
+        # With a benchmark calendar, only traded symbols are ever marked.
+        if has_benchmark and sym.upper() not in traded:
+            continue
+        f = frame[["close"]].sort_index()
         f.index = pd.to_datetime(f.index)
         normalized[sym.upper()] = f
         calendars.append(f.index)
@@ -373,7 +378,7 @@ def build_equity_curves(
         calendar = calendars[0]
         for cal in calendars[1:]:
             calendar = calendar.union(cal)
-    dates = [ts.date() for ts in calendar.sort_values()]
+    dates = list(calendar.sort_values().date)
     if backtest_start is not None:
         dates = [d for d in dates if d >= backtest_start]
     if backtest_end is not None:
@@ -382,11 +387,11 @@ def build_equity_curves(
         return out
 
     sym_dates = {
-        sym: {ts.date(): i for i, ts in enumerate(frame.index)} for sym, frame in normalized.items()
+        sym: dict(zip(frame.index.date, range(len(frame)))) for sym, frame in normalized.items()
     }
     sym_closes = {sym: frame["close"].to_numpy(dtype=float) for sym, frame in normalized.items()}
     bench_close = (
-        {ts.date(): float(c) for ts, c in zip(bf.index, bf["close"])} if bf is not None else {}
+        dict(zip(bf.index.date, bf["close"].astype(float))) if bf is not None else {}
     )
 
     # Index trades by the curve days they are open (O(total holding days)).

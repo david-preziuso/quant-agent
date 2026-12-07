@@ -110,16 +110,23 @@ def _normalize_frame(frame: pd.DataFrame, as_of: date | None = None) -> pd.DataF
 
 
 async def ensure_symbols(session: AsyncSession, tickers: list[str]) -> dict[str, Symbol]:
-    result: dict[str, Symbol] = {}
-    for ticker in tickers:
-        key = ticker.upper()
-        existing = await session.scalar(select(Symbol).where(Symbol.ticker == key))
-        if existing is None:
-            existing = Symbol(ticker=key, asset_type="ETF" if key in {"SPY", "QQQ", "IWM", "XLK", "XLF"} else "EQUITY")
-            session.add(existing)
-            await session.flush()
-        result[key] = existing
-    return result
+    keys = list(dict.fromkeys(t.upper() for t in tickers))
+    existing: dict[str, Symbol] = {}
+    for i in range(0, len(keys), 500):
+        chunk = keys[i : i + 500]
+        rows = (await session.execute(select(Symbol).where(Symbol.ticker.in_(chunk)))).scalars()
+        existing.update({r.ticker: r for r in rows})
+    missing = [k for k in keys if k not in existing]
+    for key in missing:
+        sym = Symbol(
+            ticker=key,
+            asset_type="ETF" if key in {"SPY", "QQQ", "IWM", "XLK", "XLF"} else "EQUITY",
+        )
+        session.add(sym)
+        existing[key] = sym
+    if missing:
+        await session.flush()
+    return {k: existing[k] for k in keys}
 
 
 def _window_start(end: date, lookback_days: int) -> date:
@@ -324,14 +331,21 @@ async def sync_bars(
     actions: dict[str, str] = {}
     full: dict[str, date] = {}
     incremental: dict[str, tuple[date, date]] = {}
-    for key, sym in symbols.items():
-        first, last = (
-            await session.execute(
-                select(func.min(MarketBar.trade_date), func.max(MarketBar.trade_date)).where(
-                    MarketBar.symbol_id == sym.id
-                )
+    spans: dict = {}
+    ids = [sym.id for sym in symbols.values()]
+    for i in range(0, len(ids), 500):
+        rows = await session.execute(
+            select(
+                MarketBar.symbol_id,
+                func.min(MarketBar.trade_date),
+                func.max(MarketBar.trade_date),
             )
-        ).one()
+            .where(MarketBar.symbol_id.in_(ids[i : i + 500]))
+            .group_by(MarketBar.symbol_id)
+        )
+        spans.update({sid: (lo, hi) for sid, lo, hi in rows})
+    for key, sym in symbols.items():
+        first, last = spans.get(sym.id, (None, None))
         covered_from = sym.bars_synced_from or first
         synced_at = _as_utc(sym.bars_synced_at)
         recently_checked = synced_at is not None and now - synced_at < _UNAVAILABLE_RETRY
@@ -450,6 +464,51 @@ def adjust_for_dividends(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+_BAR_COLUMNS = ["ticker", "trade_date", "open", "high", "low", "close", "volume", "adj_close"]
+
+
+async def _copy_bars_postgres(
+    session: AsyncSession, keys: list[str], start: date, end: date
+) -> pd.DataFrame | None:
+    """Stream bars with COPY (no per-row Python objects): ~10x faster than a SELECT
+    for millions of rows. Returns None if the raw asyncpg connection is unavailable."""
+    import io
+
+    conn = await session.connection()
+    raw = await conn.get_raw_connection()
+    apg = getattr(raw, "driver_connection", None)
+    if apg is None or not hasattr(apg, "copy_from_query"):
+        return None
+    buf = io.BytesIO()
+    await apg.copy_from_query(
+        "SELECT s.ticker, b.trade_date, b.open, b.high, b.low, b.close, b.volume, b.adj_close "
+        "FROM market_bars b JOIN symbols s ON s.id = b.symbol_id "
+        "WHERE s.ticker = ANY($1::text[]) AND b.trade_date >= $2 AND b.trade_date <= $3 "
+        "ORDER BY s.ticker, b.trade_date",
+        keys,
+        start,
+        end,
+        output=buf,
+        format="csv",
+    )
+    buf.seek(0)
+    df = pd.read_csv(buf, names=_BAR_COLUMNS, header=None, keep_default_na=False, na_values=[""])
+    # Same python-date index the ORM path produces.
+    df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
+    return df
+
+
+def _frames_from_rows(df: pd.DataFrame, keys: list[str], adjusted: bool) -> dict[str, pd.DataFrame]:
+    out: dict[str, pd.DataFrame] = {}
+    if df.empty:
+        return out
+    df["adj_close"] = df["adj_close"].fillna(df["close"])
+    for ticker, g in df.groupby("ticker", sort=False):
+        frame = g.drop(columns="ticker").set_index("trade_date").astype(float)
+        out[str(ticker)] = adjust_for_dividends(frame) if adjusted else frame
+    return {k: out[k] for k in keys if k in out}
+
+
 async def load_bars(
     session: AsyncSession,
     tickers: list[str],
@@ -469,6 +528,10 @@ async def load_bars(
         start = _window_start(end, lookback_days)
     keys = list(dict.fromkeys(t.upper() for t in tickers))
     out: dict[str, pd.DataFrame] = {}
+    if session.bind is not None and session.bind.dialect.name == "postgresql":
+        df = await _copy_bars_postgres(session, keys, start, end)
+        if df is not None:
+            return _frames_from_rows(df, keys, adjusted)
     for i in range(0, len(keys), 200):
         chunk = keys[i : i + 200]
         result = await session.execute(

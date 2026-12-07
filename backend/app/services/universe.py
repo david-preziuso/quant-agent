@@ -100,13 +100,24 @@ class Membership:
 
     def mask(self, ticker: str, index) -> np.ndarray:
         """Boolean membership for each date in a DatetimeIndex / date index."""
-        days = pd.DatetimeIndex(pd.to_datetime(index)).normalize()
-        out = np.zeros(len(days), dtype=bool)
+        ns = _day_ns(index)
+        out = np.zeros(len(ns), dtype=bool)
         for s, e in self.intervals.get(ticker.upper(), []):
-            lo = np.ones(len(days), dtype=bool) if s is None else days >= pd.Timestamp(s)
-            hi = np.ones(len(days), dtype=bool) if e is None else days < pd.Timestamp(e)
-            out |= lo & hi
+            m = np.ones(len(ns), dtype=bool)
+            if s is not None:
+                m &= ns >= pd.Timestamp(s).value
+            if e is not None:
+                m &= ns < pd.Timestamp(e).value
+            out |= m
         return out
+
+
+def _day_ns(index) -> np.ndarray:
+    """Midnight-normalised int64 nanoseconds for any date-like index."""
+    idx = index if isinstance(index, pd.DatetimeIndex) else pd.to_datetime(index)
+    # Force ns: pandas may store dates at s/us resolution, so asi8 alone is
+    # not comparable with Timestamp.value.
+    return np.asarray(idx.normalize(), dtype="datetime64[ns]").view("i8")
 
 
 @lru_cache(maxsize=4)
