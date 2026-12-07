@@ -1,0 +1,33 @@
+# Machine-readable spec for 2026-12-07-sector-laggard-replication.md.
+# Run with: backend/scripts/run_preregistered.py <this file>
+name: sector-laggard-replication
+document: docs/preregistration/2026-12-07-sector-laggard-replication.md
+backtest_start: 2011-12-10
+backtest_end: 2026-12-06
+hypothesis:
+  title: Sector laggard reversal (20d vs sector < -10%; 20d)
+  type: MEAN_REVERSION
+  statement: >-
+    Stocks whose 20-day return is more than 10 percentage points below the
+    median of their sector's index members outperform SPY over the next 20
+    trading days.
+  conditions:
+    - {feature: SECTOR_REL_RETURN_20D, operator: LT, value: -0.10}
+  side: LONG
+  holding_period: 20
+  transaction_cost_bps: 5.0
+  benchmark: SPY
+experiments:
+  - label: "PRIMARY pooled: all sectors except Information Technology"
+    exclude_sectors: [Information Technology]
+  - {label: Communication Services, sectors: [Communication Services]}
+  - {label: Consumer Discretionary, sectors: [Consumer Discretionary]}
+  - {label: Consumer Staples, sectors: [Consumer Staples]}
+  - {label: Energy, sectors: [Energy]}
+  - {label: Financials, sectors: [Financials]}
+  - {label: Health Care, sectors: [Health Care]}
+  - {label: Industrials, sectors: [Industrials]}
+  - {label: Information Technology, sectors: [Information Technology]}
+  - {label: Materials, sectors: [Materials]}
+  - {label: Real Estate, sectors: [Real Estate]}
+  - {label: Utilities, sectors: [Utilities]}
