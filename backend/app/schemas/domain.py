@@ -398,6 +398,25 @@ class PerformanceMetrics(BaseModel):
     signal_vs_strategy_flag: str | None = None
     # Evidence windows exposure (ISO dates as strings in nested dict)
     period_exposure: dict[str, str] | None = None
+    # Primary holding period used for headline event metrics (other horizons
+    # are reported separately in horizon_breakdown, not pooled).
+    primary_horizon_days: int | None = None
+    horizon_breakdown: dict[str, dict[str, float]] | None = None
+    # Robustness: per-year windows and market-regime breakdown.
+    rolling_windows: list[dict[str, Any]] | None = None
+    regime_breakdown: dict[str, dict[str, float]] | None = None
+    robustness_summary: dict[str, float] | None = None
+    # Multiple-testing inputs.
+    independent_event_excess_pvalue: float | None = None
+    sharpe_per_period: float | None = None
+    returns_skew: float | None = None
+    returns_kurtosis: float | None = None
+    n_return_periods: int | None = None
+    # Persisted trades are capped; metrics always cover all trades.
+    total_trade_count: int | None = None
+    stored_trade_count: int | None = None
+    sector_breakdown: dict[str, dict[str, float]] | None = None
+    universe_survivorship_biased: bool | None = None
     model_config = {"extra": "allow"}
 
 

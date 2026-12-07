@@ -5,9 +5,16 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
+import numpy as np
 from pydantic import BaseModel, Field
 
 from app.schemas.domain import EvaluationStatus, PerformanceMetrics
+from app.services.multiple_testing import (
+    FDR_Q,
+    TestingLedger,
+    bh_discovery,
+    deflated_sharpe,
+)
 
 
 class GateState(StrEnum):
@@ -54,6 +61,7 @@ def evaluate_evidence_gates(
     *,
     min_independent_events: int = 20,
     soft_floor: int = 10,
+    ledger: TestingLedger | None = None,
 ) -> EvidenceGateResult:
     """Deterministic gate evaluation — LLM must not decide these."""
     gates: list[EvidenceGate] = []
@@ -394,36 +402,103 @@ def evaluate_evidence_gates(
         flags.append(cost_flag)
     gates.append(cost)
 
-    # ROBUSTNESS — hierarchical
+    # ROBUSTNESS — hierarchical: rolling yearly windows + market regimes
+    rsum = metrics.robustness_summary or {}
+    regimes = metrics.regime_breakdown or {}
+    min_regime_n = 10
+    tested = {
+        r: m for r, m in regimes.items()
+        if float(m.get("independent_event_count", 0)) >= min_regime_n
+    }
+    pos_regimes = sorted(r for r, m in tested.items() if float(m.get("mean_excess_return", 0)) > 0)
+    neg_regimes = sorted(r for r, m in tested.items() if float(m.get("mean_excess_return", 0)) <= 0)
+    win_n = float(rsum.get("windows_tested", 0))
+    win_frac = float(rsum.get("window_positive_fraction", 0))
+    r_metrics = {
+        "windows_tested": win_n,
+        "window_positive_fraction": win_frac,
+        "regimes_tested": float(len(tested)),
+        "regimes_positive": float(len(pos_regimes)),
+    }
     if sample_blocks_inference:
         robust = EvidenceGate(
             name="ROBUSTNESS",
             state=GateState.NOT_TESTED,
             detail="Robustness not assessed: insufficient independent observations.",
         )
-    elif not oos_m:
+    elif "INVALID_OOS_WITHOUT_IS" in flags:
         robust = EvidenceGate(
             name="ROBUSTNESS",
             state=GateState.NOT_TESTED,
-            detail="No robustness / OOS sweep recorded.",
+            detail="Robustness not assessed without valid discovery evidence.",
         )
-    elif "OOS_WEAKENED" in flags or "INVALID_OOS_WITHOUT_IS" in flags:
+    elif not rsum:
         robust = EvidenceGate(
             name="ROBUSTNESS",
-            state=GateState.FAIL if "OOS_WEAKENED" in flags else GateState.NOT_TESTED,
-            detail=(
-                "Effect unstable across chronological split."
-                if "OOS_WEAKENED" in flags
-                else "Robustness not assessed without valid discovery evidence."
-            ),
+            state=GateState.NOT_TESTED,
+            detail="No rolling-window or regime breakdown recorded.",
+        )
+    elif mean_ex is None or mean_ex <= 0:
+        robust = EvidenceGate(
+            name="ROBUSTNESS",
+            state=GateState.NOT_TESTED,
+            detail="No positive effect to test for stability.",
+            metrics=r_metrics,
         )
     else:
-        robust = EvidenceGate(
-            name="ROBUSTNESS",
-            state=GateState.PARTIAL,
-            detail="Single chronological validation only; parameter sweep not run.",
-        )
+        trend_both = "BULL" in tested and "BEAR" in tested
+        trend_pos = trend_both and "BULL" in pos_regimes and "BEAR" in pos_regimes
+        unstable = "OOS_WEAKENED" in flags or (win_n >= 3 and win_frac < 0.4)
+        regime_dependent = len(pos_regimes) == 1 and len(neg_regimes) >= 1
+        if unstable or regime_dependent:
+            reasons = []
+            if "OOS_WEAKENED" in flags:
+                reasons.append("effect disappeared out of sample")
+            if win_n >= 3 and win_frac < 0.4:
+                reasons.append(f"positive in only {win_frac:.0%} of {int(win_n)} yearly windows")
+            if regime_dependent:
+                reasons.append(
+                    f"positive only in {pos_regimes[0]}; not in {', '.join(neg_regimes)}"
+                )
+                flags.append("REGIME_DEPENDENT")
+            flags.append("UNSTABLE_ACROSS_TIME")
+            robust = EvidenceGate(
+                name="ROBUSTNESS",
+                state=GateState.FAIL,
+                detail="Unstable: " + "; ".join(reasons) + ".",
+                metrics=r_metrics,
+            )
+        elif trend_pos and win_n >= 3 and win_frac >= 0.6:
+            robust = EvidenceGate(
+                name="ROBUSTNESS",
+                state=GateState.PASS,
+                detail=(
+                    f"Positive in {win_frac:.0%} of {int(win_n)} yearly windows and in both "
+                    f"bull and bear markets ({', '.join(pos_regimes)} positive)."
+                ),
+                metrics=r_metrics,
+            )
+        else:
+            gaps = []
+            if not trend_both:
+                missing = [r for r in ("BULL", "BEAR") if r not in tested]
+                gaps.append(f"too few events in {', '.join(missing)} markets")
+            elif not trend_pos:
+                gaps.append("not positive in both bull and bear markets")
+            if win_n < 3:
+                gaps.append(f"only {int(win_n)} yearly windows with enough events")
+            elif win_frac < 0.6:
+                gaps.append(f"positive in {win_frac:.0%} of yearly windows")
+            robust = EvidenceGate(
+                name="ROBUSTNESS",
+                state=GateState.PARTIAL,
+                detail="Partly stable: " + "; ".join(gaps) + ".",
+                metrics=r_metrics,
+            )
     gates.append(robust)
+
+    # MULTIPLE TESTING — every experiment ever run counts toward the bar
+    gates.append(_multiple_testing_gate(metrics, ledger or TestingLedger(), flags))
 
     # Classification from gates
     by_name = {g.name: g for g in gates}
@@ -440,6 +515,10 @@ def evaluate_evidence_gates(
         and by_name["VALIDATION"].state == GateState.PASS
         and by_name["PORTFOLIO_VIABILITY"].state == GateState.PASS
         and by_name["SAMPLE_QUALITY"].state in {GateState.PASS, GateState.PARTIAL}
+        # An edge must hold across time and market environments...
+        and by_name["ROBUSTNESS"].state == GateState.PASS
+        # ...and survive correction for how many ideas have been tested.
+        and by_name["MULTIPLE_TESTING"].state == GateState.PASS
     ):
         classification = EvaluationStatus.PROMISING
     elif by_name["STATISTICAL_EVIDENCE"].state == GateState.FAIL and mean_ex is not None and mean_ex < -0.002:
@@ -475,6 +554,18 @@ def evaluate_evidence_gates(
             "Why does positive event-level excess fail to translate into portfolio excess "
             "(turnover, overlap, exposure, or costs)?"
         )
+    elif "NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING" in flags:
+        target = "MULTIPLE_TESTING"
+        question = (
+            "Does the effect replicate on fresh data (later period or other assets), "
+            "so it is not one of the expected false discoveries?"
+        )
+    elif "REGIME_DEPENDENT" in flags:
+        target = "ROBUSTNESS"
+        question = (
+            "Is the effect a genuine regime-conditional signal, or an artifact of one "
+            "market environment?"
+        )
     elif by_name["VALIDATION"].state == GateState.FAIL or "OOS_WEAKENED" in flags:
         target = "VALIDATION"
         question = (
@@ -502,4 +593,72 @@ def evaluate_evidence_gates(
         unresolved_question=question,
         evidence_gate_target=target,
         risk_flags=list(dict.fromkeys(flags)),
+    )
+
+
+def _multiple_testing_gate(
+    metrics: PerformanceMetrics, ledger: TestingLedger, flags: list[str]
+) -> EvidenceGate:
+    """Benjamini-Hochberg FDR across all experiments + deflated Sharpe."""
+    p = metrics.independent_event_excess_pvalue
+    n_trials = ledger.n_prior + 1
+    gm: dict[str, float] = {"experiments_tested": float(n_trials)}
+
+    dsr = None
+    sr = metrics.sharpe_per_period
+    if sr is not None and metrics.n_return_periods:
+        trial_srs = [*ledger.sharpes_per_period, sr]
+        var_sr = float(np.var(trial_srs, ddof=1)) if len(trial_srs) >= 2 else 0.0
+        dsr = deflated_sharpe(
+            sr,
+            int(metrics.n_return_periods),
+            float(metrics.returns_skew or 0.0),
+            float(metrics.returns_kurtosis or 3.0),
+            n_trials=max(len(trial_srs), 1),
+            var_sharpe=var_sr,
+        )
+        if dsr is not None:
+            gm["deflated_sharpe_probability"] = dsr
+            if sr > 0 and dsr < 0.5:
+                flags.append("LOW_DEFLATED_SHARPE")
+    dsr_txt = f" Deflated Sharpe probability {dsr:.0%}." if dsr is not None else ""
+
+    if p is None:
+        return EvidenceGate(
+            name="MULTIPLE_TESTING",
+            state=GateState.NOT_TESTED,
+            detail=(
+                f"No p-value (insufficient independent events); {n_trials} experiments "
+                f"tested to date.{dsr_txt}"
+            ),
+            metrics=gm,
+        )
+    significant, adj_p, m = bh_discovery(float(p), ledger.pvalues)
+    gm.update({"raw_pvalue": float(p), "bh_adjusted_pvalue": adj_p, "fdr_q": FDR_Q})
+    if significant and (metrics.event_mean_excess_return or 0) > 0:
+        return EvidenceGate(
+            name="MULTIPLE_TESTING",
+            state=GateState.PASS,
+            detail=(
+                f"Survives false-discovery control across {m} experiments "
+                f"(p={p:.4f}, adjusted {adj_p:.3f} <= {FDR_Q:.2f}).{dsr_txt}"
+            ),
+            metrics=gm,
+        )
+    if p < 0.05:
+        flags.append("NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING")
+        why = (
+            f"p={p:.4f} looks significant alone, but adjusted for {m} experiments it is "
+            f"{adj_p:.3f} > {FDR_Q:.2f}: consistent with a lucky find at this volume of testing."
+        )
+    else:
+        why = (
+            f"Not statistically significant (independent-event p={p:.4f}; "
+            f"{m} experiment{'s' if m != 1 else ''} in the testing ledger)."
+        )
+    return EvidenceGate(
+        name="MULTIPLE_TESTING",
+        state=GateState.PARTIAL,
+        detail=why + dsr_txt,
+        metrics=gm,
     )

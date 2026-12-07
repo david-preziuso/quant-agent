@@ -15,23 +15,47 @@ from app.services.market_data import Downloader, ingest_universe
 logger = get_logger(__name__)
 
 
+def _return_distribution(equity_curve) -> dict:
+    """Per-period Sharpe, skew and kurtosis of strategy returns (for deflated Sharpe)."""
+    import numpy as np
+
+    if not equity_curve or len(equity_curve) < 3:
+        return {}
+    eq = np.array([p.equity for p in equity_curve], dtype=float)
+    r = eq[1:] / eq[:-1] - 1.0
+    r = r[np.isfinite(r)]
+    if len(r) < 3:
+        return {}
+    sd = float(np.std(r, ddof=1))
+    if sd <= 1e-15:
+        return {}
+    z = (r - r.mean()) / sd
+    return {
+        "sharpe_per_period": float(r.mean() / sd),
+        "returns_skew": float(np.mean(z**3)),
+        "returns_kurtosis": float(np.mean(z**4)),
+        "n_return_periods": int(len(r)),
+    }
+
+
 def _cost_scenario_metrics(plan, asset_bars, curve_trades, benchmark_frame):
     """Re-mark the portfolio curve at 0 bps (gross) and each scenario cost."""
-    from app.agents.backtesting.engine import build_equity_curve
+    from app.agents.backtesting.engine import build_equity_curves
     from app.services.transaction_costs import DEFAULT_BPS_SCENARIOS
 
-    out = {}
-    for bps in (0.0, *DEFAULT_BPS_SCENARIOS):
-        curve = build_equity_curve(
-            asset_bars,
-            curve_trades,
-            benchmark_frame=benchmark_frame,
-            backtest_start=plan.backtest_start,
-            backtest_end=plan.backtest_end,
-            transaction_cost_bps=bps,
-        )
-        out[float(bps)] = backtest_result_metrics(curve_trades, curve)
-    return out
+    curves = build_equity_curves(
+        asset_bars,
+        curve_trades,
+        (0.0, *DEFAULT_BPS_SCENARIOS),
+        benchmark_frame=benchmark_frame,
+        backtest_start=plan.backtest_start,
+        backtest_end=plan.backtest_end,
+    )
+    return {bps: backtest_result_metrics(curve_trades, c) for bps, c in curves.items()}
+
+
+MAX_STORED_TRADES = 5000
+WARMUP_CALENDAR_DAYS = 330
 
 
 class BacktestingAgent:
@@ -51,6 +75,7 @@ class BacktestingAgent:
         from app.services.event_study import (
             aggregate_event_metrics,
             attach_event_matched_excess,
+            primary_horizon_trades,
             run_event_study,
         )
         from app.services.oos_validation import apply_oos_split_to_plan
@@ -58,13 +83,14 @@ class BacktestingAgent:
         symbols = list(
             dict.fromkeys([*(s.upper() for s in plan.asset_universe), plan.benchmark.upper()])
         )
-        span_days = max((plan.backtest_end - plan.backtest_start).days, 1)
-        lookback_days = span_days + 90
+        # Calendar-day warm-up before the backtest start: enough for 50-day
+        # features and the benchmark's 200-day regime filter.
+        from datetime import timedelta as _warm_td
 
         bars = await ingest_universe(
             session,
             symbols,
-            lookback_days=lookback_days,
+            start=plan.backtest_start - _warm_td(days=WARMUP_CALENDAR_DAYS),
             as_of=plan.backtest_end,
             downloader=self._downloader,
         )
@@ -89,9 +115,10 @@ class BacktestingAgent:
             or len(working_plan.asset_universe) >= 5
         )
 
-        # For event studies, attach chronological IS/OOS windows even in DISCOVERY
-        # so metrics can be reported separately without changing execution window.
-        if use_event_study and working_plan.in_sample_end is None:
+        # Attach discovery / validation / final-holdout windows to every plan
+        # (single-asset portfolio plans included) so each idea gets an
+        # out-of-sample check and an untouched holdout.
+        if working_plan.in_sample_end is None:
             from app.services.oos_validation import apply_three_period_to_plan
 
             working_plan = apply_three_period_to_plan(working_plan)
@@ -141,9 +168,18 @@ class BacktestingAgent:
                 asset_bars,
                 benchmark_frame=benchmark_frame,
             )
+            hold = max(int(working_plan.exit_rules.holding_period_days), 1)
+            analysis_trades = primary_horizon_trades(trades, hold)
             if equity_curve:
                 base = backtest_result_metrics(_pf_trades, equity_curve)
-                metrics = aggregate_event_metrics(trades, equity_curve_metrics=base)
+                metrics = aggregate_event_metrics(
+                    analysis_trades, equity_curve_metrics=base
+                ).model_copy(
+                    update={
+                        "primary_horizon_days": metrics.primary_horizon_days,
+                        "horizon_breakdown": metrics.horizon_breakdown,
+                    }
+                )
             curve_trades = _pf_trades
         else:
             trades, equity_curve = run_backtest(
@@ -153,18 +189,19 @@ class BacktestingAgent:
             )
             curve_trades = trades
             trades = attach_event_matched_excess(trades, benchmark_frame)
+            analysis_trades = trades
             base = backtest_result_metrics(trades, equity_curve)
             metrics = aggregate_event_metrics(trades, equity_curve_metrics=base)
 
         if working_plan.in_sample_end and working_plan.out_of_sample_start:
             is_trades = [
                 t
-                for t in trades
+                for t in analysis_trades
                 if (t.signal_date or t.entry_date) <= working_plan.in_sample_end
             ]
             oos_trades = [
                 t
-                for t in trades
+                for t in analysis_trades
                 if (t.signal_date or t.entry_date) >= working_plan.out_of_sample_start
             ]
             is_m = aggregate_event_metrics(is_trades)
@@ -204,7 +241,7 @@ class BacktestingAgent:
             he = date_cls.fromisoformat(str(hold_end))
             hold_trades = [
                 t
-                for t in trades
+                for t in analysis_trades
                 if hs <= (t.signal_date or t.entry_date) <= he
             ]
             # Only compute holdout metrics when stage explicitly requests it
@@ -233,6 +270,31 @@ class BacktestingAgent:
                     }
                 )
 
+        from app.services.robustness import analyze_robustness
+        from app.services.universe import get_sector_map, load_universe
+
+        robust = analyze_robustness(
+            analysis_trades,
+            benchmark_frame,
+            start=working_plan.backtest_start,
+            end=working_plan.backtest_end,
+            sectors=get_sector_map(),
+        )
+        try:
+            survivorship = bool(load_universe().get("survivorship_biased", True))
+        except (FileNotFoundError, ValueError):
+            survivorship = True
+        metrics = metrics.model_copy(
+            update={
+                "sector_breakdown": robust["sector_breakdown"] or None,
+                "universe_survivorship_biased": survivorship,
+                "rolling_windows": robust["rolling_windows"],
+                "regime_breakdown": robust["regime_breakdown"],
+                "robustness_summary": robust["robustness_summary"],
+                **_return_distribution(equity_curve),
+            }
+        )
+
         from app.services.transaction_costs import apply_transaction_cost_scenarios
         from app.services.signal_vs_strategy import signal_vs_strategy_assessment
 
@@ -241,6 +303,12 @@ class BacktestingAgent:
             scenario_metrics = _cost_scenario_metrics(
                 working_plan, asset_bars, curve_trades, benchmark_frame
             )
+        metrics = metrics.model_copy(
+            update={
+                "total_trade_count": len(trades),
+                "stored_trade_count": min(len(trades), MAX_STORED_TRADES),
+            }
+        )
         metrics = apply_transaction_cost_scenarios(
             metrics,
             trades,
@@ -283,7 +351,14 @@ class BacktestingAgent:
                 hypothesis_id=result.hypothesis_id,
                 plan_id=result.plan_id,
                 metrics=result.metrics.model_dump(mode="json"),
-                trades=[t.model_dump(mode="json") for t in result.trades],
+                # Large universes can produce tens of thousands of events; store
+                # the most recent ones (metrics cover all of them).
+                trades=[
+                    t.model_dump(mode="json")
+                    for t in sorted(result.trades, key=lambda t: t.entry_date)[
+                        -MAX_STORED_TRADES:
+                    ]
+                ],
                 equity_curve=[e.model_dump(mode="json") for e in result.equity_curve],
                 config_snapshot=result.config_snapshot,
             )
