@@ -74,3 +74,35 @@ rule (in either direction) has not.
 ## Results
 
 *(added after running; design above unchanged)*
+
+### Stage A
+
+Research run `6b1cb814-4842-44c2-ae93-1857570fcc11`, 2026-12-08, methodology 6
+(beta-sized hedges, mean hedge beta 1.06; borrow 0.5% a year). Recorded in
+the multiple-testing ledger.
+
+| Window | Events | Mean hedged short excess / event | 95% CI |
+|---|---|---|---|
+| Discovery (2011-12-10 to 2019-06-08) | 8,064 | **−0.06%** | −0.19% .. +0.08% |
+| Validation (2019-06-09 to 2023-03-07) | 5,393 | +0.44% | +0.01% .. +0.86% |
+| Both (11,447 independent) | 13,457 | +0.14% | −0.04% .. +0.32%; independent-event p = 0.399 |
+
+For comparison, the original measurement (long, dollar hedge, no borrow) had
+−0.30% per event, p = 0.011. As a short, that is roughly +0.30%.
+
+### Decision: **stop; Stage B is not run**
+
+Stage A required the mean to be positive in **both** windows. In the
+discovery window it is negative (−0.06%), so the criterion fails. The final
+holdout (2023-03-08 to 2026-12-06) stays untouched, and work on this rule stops.
+
+### Notes for the record
+
+- Most of the original effect was market beta. Stocks that break out on
+  heavy volume have above-market beta, and the market mostly rose over
+  2011–2019. A dollar-for-dollar hedge therefore made the long look worse
+  than SPY, and the short look better, without any stock-specific effect.
+  Sized by beta, the discovery-window effect disappears.
+- What remains is concentrated in 2019–2023. One window is the kind of
+  pattern the pre-registration exists to avoid chasing, so it does not
+  justify spending the holdout.
