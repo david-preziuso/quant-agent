@@ -50,10 +50,12 @@ def test_failure_streak_counts_only_recent_consecutive_failures():
     assert asyncio.run(go()) == 2
 
 
-async def _add(s, run, title, status, version, *, p=0.05, payload=None, stage="DISCOVERY"):
+async def _add(
+    s, run, title, status, version, *, p=0.05, payload=None, stage="DISCOVERY", parent=None
+):
     h = HypothesisRecord(
         research_run_id=run.id, title=title, status=status, confidence=0.5,
-        payload=payload or {},
+        payload=payload or {}, parent_hypothesis_id=parent,
     )
     s.add(h)
     await s.flush()
@@ -84,7 +86,7 @@ def test_stale_selection_ranks_filters_and_dedupes():
         done = await _add(s, run, "G", "PROMISING", old)
         await _add(
             s, run, "Re-test G", "REJECTED", METHODOLOGY_VERSION,
-            payload={"research_type": "RETEST", "retest_of": str(done.id)},
+            payload={"research_type": "RETEST", "retest_of": str(done.id)}, parent=done.id,
         )
         picked = await autopilot.select_stale_for_retest(s, limit=5)
         capped = await autopilot.select_stale_for_retest(s, limit=1)

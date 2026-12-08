@@ -59,27 +59,27 @@ def build_report_fallback(request: ReportRequest) -> ResearchReport:
         f"window={plan.backtest_start.isoformat()}→{plan.backtest_end.isoformat()}; "
         f"benchmark={plan.benchmark}."
     )
+    hedged = m.excess_basis == "hedged"
+    hedged_note = (
+        f" (hedged vs {plan.benchmark}: sharpe={m.idea_sharpe:.2f}, "
+        f"max_drawdown={m.idea_max_drawdown:.2%})"
+        if hedged
+        else ""
+    )
+    excess_note = (
+        f"(hedged excess, each position offset by {plan.benchmark}: {m.excess_return:.2%})."
+        if hedged
+        else f"(excess={m.excess_return:.2%})."
+    )
     backtest = (
         f"n_trades={m.n_trades}, total_return={m.total_return:.2%}, "
         f"sharpe={m.sharpe:.2f}, max_drawdown={m.max_drawdown:.2%}, "
-        f"win_rate={m.win_rate:.2%}, excess_return={m.excess_return:.2%}"
-        + (
-            f" (hedged vs {plan.benchmark}: sharpe={m.idea_sharpe:.2f}, "
-            f"max_drawdown={m.idea_max_drawdown:.2%})"
-            if m.excess_basis == "hedged"
-            else ""
-        )
-        + ". "
+        f"win_rate={m.win_rate:.2%}, excess_return={m.excess_return:.2%}{hedged_note}. "
         "Metrics are research-only and not investable signals."
     )
     benchmark = (
         f"Strategy total_return={m.total_return:.2%} vs benchmark "
-        f"({plan.benchmark}) return={m.benchmark_return:.2%} "
-        + (
-            f"(hedged excess, each position offset by {plan.benchmark}: {m.excess_return:.2%})."
-            if m.excess_basis == "hedged"
-            else f"(excess={m.excess_return:.2%})."
-        )
+        f"({plan.benchmark}) return={m.benchmark_return:.2%} {excess_note}"
     )
     critic = (
         f"Critic status={ev.status.value}, validation_score={ev.validation_score}/100, "

@@ -169,6 +169,10 @@ class FollowUpDecision(StrEnum):
 class ResearchType(StrEnum):
     NEW = "NEW"
     FOLLOW_UP = "FOLLOW_UP"
+    # Fixed by a pre-registration document; never re-tested automatically.
+    PREREGISTERED = "PREREGISTERED"
+    # Autopilot re-run of an older result under the current methodology.
+    RETEST = "RETEST"
 
 
 class OpportunityResearchStatus(StrEnum):

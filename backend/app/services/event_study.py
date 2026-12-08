@@ -12,7 +12,7 @@ from app.agents.backtesting.engine import (
     rules_mask,
     side_gross_return,
 )
-from app.services.beta import beta_at_signal, betas_for
+from app.services.beta import beta_at_signal, betas_for, hedge_return
 from app.services.transaction_costs import borrow_cost_frac
 from app.schemas.domain import (
     EntryRules,
@@ -507,13 +507,12 @@ def aggregate_event_metrics(
 
 
 def hedged_excess(
-    side: str, net: float, bench_ret: float | None, beta: float = 1.0
+    side: str, net: float, bench_ret: float | None, beta: float | None = None
 ) -> float | None:
     """Return of the trade paired with an opposite benchmark position of ``beta`` units."""
     if bench_ret is None:
         return None
-    hedge = beta * bench_ret
-    return net - hedge if side == "LONG" else net + hedge
+    return net + hedge_return(side, bench_ret, beta)
 
 
 def attach_event_matched_excess(
@@ -532,9 +531,7 @@ def attach_event_matched_excess(
             enriched.append(t)
             continue
         bench_ret = bench.window_return(t.entry_date, t.exit_date) if bench is not None else None
-        excess = hedged_excess(
-            t.side, t.return_pct, bench_ret, t.hedge_beta if t.hedge_beta is not None else 1.0
-        )
+        excess = hedged_excess(t.side, t.return_pct, bench_ret, t.hedge_beta)
         outcome = t.outcome
         if outcome is None:
             if t.return_pct > 1e-12:

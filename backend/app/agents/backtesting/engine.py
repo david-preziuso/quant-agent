@@ -18,7 +18,7 @@ from app.schemas.domain import (
     SignalCondition,
     TradeRecord,
 )
-from app.services.beta import beta_at_signal, betas_for
+from app.services.beta import beta_at_signal, betas_for, hedge_return
 from app.services.features import enrich_ohlcv
 from app.services.metrics import compute_performance_metrics
 from app.services.transaction_costs import borrow_cost_frac, daily_borrow_frac
@@ -415,12 +415,14 @@ def build_equity_curves(
     # Index trades by the curve days they are open (O(total holding days)).
     import bisect
 
-    active: dict[date, list[TradeRecord]] = {}
+    # Per-trade constants (borrow fee) computed once, not once per day held.
+    active: dict[date, list[tuple[TradeRecord, float]]] = {}
     for trade in trades:
+        borrow = daily_borrow_frac(trade.side)
         lo = bisect.bisect_left(dates, trade.entry_date)
         hi = bisect.bisect_right(dates, trade.exit_date)
         for k in range(lo, hi):
-            active.setdefault(dates[k], []).append(trade)
+            active.setdefault(dates[k], []).append((trade, borrow))
 
     costs = [(float(b), float(b) / 10_000.0) for b in cost_bps_list]
     equity = {b: 1.0 for b, _ in costs}
@@ -428,7 +430,7 @@ def build_equity_curves(
     bench_equity = 1.0
     prev_bench_close: float | None = None
     for d in dates:
-        bclose = bench_close.get(d) if bf is not None else None
+        bclose = bench_close.get(d)
         # Benchmark return close-to-close (held overnight) and open-to-close
         # (a position entered at today's open).
         b_cc = (
@@ -446,7 +448,7 @@ def build_equity_curves(
         h_sum = 0.0
         u_sum = 0.0
         k = 0
-        for trade in active.get(d, ()):
+        for trade, borrow in active.get(d, ()):
             sym = trade.symbol.upper()
             closes = sym_closes.get(sym)
             if closes is None:
@@ -454,12 +456,9 @@ def build_equity_curves(
             parts = _position_daily_parts(closes, sym_dates[sym], trade, d)
             if parts is None:
                 continue
-            side_sign = 1.0 if trade.side == "LONG" else -1.0
-            beta = trade.hedge_beta if trade.hedge_beta is not None else 1.0
-            b_ret = beta * (b_oc if d == trade.entry_date else b_cc)
-            borrow = daily_borrow_frac(trade.side)
+            b_ret = b_oc if d == trade.entry_date else b_cc
             g_sum += parts[0] - borrow
-            h_sum += parts[0] - borrow - side_sign * b_ret
+            h_sum += parts[0] - borrow + hedge_return(trade.side, b_ret, trade.hedge_beta)
             u_sum += parts[1]
             k += 1
 
@@ -471,14 +470,14 @@ def build_equity_curves(
         for b, frac in costs:
             day_ret = (g_sum - u_sum * frac) / k if k else 0.0
             equity[b] *= 1.0 + day_ret
-            if bf is not None:
+            if has_benchmark:
                 hedged[b] *= 1.0 + ((h_sum - u_sum * frac) / k if k else 0.0)
             out[b].append(
                 EquityPoint(
                     date=d,
                     equity=equity[b],
                     benchmark_equity=bench_equity,
-                    hedged_equity=hedged[b] if bf is not None else None,
+                    hedged_equity=hedged[b] if has_benchmark else None,
                 )
             )
     return out

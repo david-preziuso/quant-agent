@@ -22,23 +22,20 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.agents.backtesting.agent import BacktestingAgent  # noqa: E402
-from app.agents.critic.agent import EvaluationCriticAgent  # noqa: E402
-from app.agents.memory.agent import ResearchMemoryAgent, embed_text  # noqa: E402
-from app.agents.planning.agent import ResearchPlanningAgent, hypothesis_to_plan  # noqa: E402
+from app.agents.planning.agent import hypothesis_to_plan  # noqa: E402
 from app.db.models import HypothesisRecord, ResearchRun  # noqa: E402
 from app.db.session import AsyncSessionLocal  # noqa: E402
-from app.schemas.agents import CriticRequest  # noqa: E402
 from app.schemas.domain import (  # noqa: E402
-    EntryRules,
     ExperimentMode,
     Hypothesis,
     HypothesisType,
     ResearchRunState,
     ResearchTrigger,
+    ResearchType,
     SignalCondition,
     ValidationStage,
 )
+from app.services.experiment_runner import run_and_record  # noqa: E402
 from app.services.universe import get_sector_map  # noqa: E402
 
 
@@ -108,7 +105,10 @@ async def main(spec_path: Path) -> None:
                     title=h.title,
                     status="GENERATED",
                     confidence=h.confidence,
-                    payload={**h.model_dump(mode="json"), "research_type": "PREREGISTERED"},
+                    payload={
+                        **h.model_dump(mode="json"),
+                        "research_type": ResearchType.PREREGISTERED.value,
+                    },
                     pipeline_outcome="ADVANCED_TO_BACKTESTING",
                     root_hypothesis_id=h.hypothesis_id,
                     research_generation=0,
@@ -133,28 +133,11 @@ async def main(spec_path: Path) -> None:
                     "backtest_end": exp_end,
                     "experiment_mode": ExperimentMode.EVENT_STUDY,
                     "transaction_cost_bps": float(hyp.get("transaction_cost_bps", 5.0)),
-                    "entry_rules": EntryRules(
-                        conditions=conditions, logic="AND", side=hyp.get("side", "LONG")
-                    ),
                 }
             )
-            await ResearchPlanningAgent()._persist(session, plan)
-            result = await BacktestingAgent().run(
-                session, plan, research_run_id=run.id, persist=True
+            result, evaluation = await run_and_record(
+                session, run.id, h, plan, reason=f"Pre-registered experiment ({spec['name']})."
             )
-            evaluation = await EvaluationCriticAgent().run(
-                session,
-                CriticRequest(hypothesis=h, plan=plan, result=result),
-                research_run_id=run.id,
-                persist=True,
-            )
-            rec = await session.get(HypothesisRecord, h.hypothesis_id)
-            rec.status = evaluation.status.value
-            rec.pipeline_outcome = evaluation.status.value
-            rec.pipeline_reason = f"Pre-registered experiment ({spec['name']})."
-            vec, model = embed_text(h.hypothesis_statement)
-            await ResearchMemoryAgent()._persist_embedding(session, h.hypothesis_id, vec, model)
-            await session.commit()
 
             m = result.metrics
             pit = m.point_in_time_universe or {}

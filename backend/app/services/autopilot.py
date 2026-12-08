@@ -33,13 +33,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.models import BacktestResultRecord, HypothesisRecord, ResearchPlanRecord, ResearchRun
 from app.logging_config import get_logger
-from app.schemas.domain import ResearchRunState, ResearchTrigger, ValidationStage
+from app.schemas.domain import ResearchRunState, ResearchTrigger, ResearchType, ValidationStage
 from app.services.methodology import METHODOLOGY_VERSION, methodology_version
 
 logger = get_logger(__name__)
 
 RETEST_STATUSES = ("PROMISING", "NEEDS_MORE_RESEARCH")
-EXCLUDED_RESEARCH_TYPES = {"PREREGISTERED", "RETEST"}
+EXCLUDED_RESEARCH_TYPES = {ResearchType.PREREGISTERED.value, ResearchType.RETEST.value}
 
 
 async def recent_failure_streak(session: AsyncSession, window: int = 10) -> int:
@@ -64,36 +64,35 @@ async def select_stale_for_retest(session: AsyncSession, limit: int) -> list[dic
     """Most promising results measured under an older methodology, not yet re-tested."""
     if limit <= 0:
         return []
-    rows = (
-        await session.execute(
-            select(HypothesisRecord, BacktestResultRecord.metrics, ResearchPlanRecord.payload)
-            .join(BacktestResultRecord, BacktestResultRecord.hypothesis_id == HypothesisRecord.id)
-            .join(ResearchPlanRecord, ResearchPlanRecord.hypothesis_id == HypothesisRecord.id)
-        )
-    ).all()
-
+    # Re-tests already done under the current methodology.
     retested: set[str] = set()
-    for h, metrics, _plan in rows:
-        src = (h.payload or {}).get("retest_of")
+    retest_rows = await session.execute(
+        select(HypothesisRecord.payload, BacktestResultRecord.metrics)
+        .join(BacktestResultRecord, BacktestResultRecord.hypothesis_id == HypothesisRecord.id)
+        .where(HypothesisRecord.parent_hypothesis_id.is_not(None))
+    )
+    for payload, metrics in retest_rows:
+        src = (payload or {}).get("retest_of")
         if src and methodology_version(metrics) >= METHODOLOGY_VERSION:
             retested.add(str(src))
 
+    rows = (
+        await session.execute(
+            select(HypothesisRecord, BacktestResultRecord.metrics)
+            .join(BacktestResultRecord, BacktestResultRecord.hypothesis_id == HypothesisRecord.id)
+            .where(HypothesisRecord.status.in_(RETEST_STATUSES))
+        )
+    ).all()
     candidates = []
-    for h, metrics, plan in rows:
-        payload = h.payload or {}
-        if payload.get("research_type") in EXCLUDED_RESEARCH_TYPES:
+    for h, metrics in rows:
+        if (h.payload or {}).get("research_type") in EXCLUDED_RESEARCH_TYPES:
             continue
-        if (plan or {}).get("validation_stage") == ValidationStage.FINAL_HOLDOUT.value:
-            continue
-        if h.status not in RETEST_STATUSES or str(h.id) in retested:
-            continue
-        if methodology_version(metrics) >= METHODOLOGY_VERSION:
+        if str(h.id) in retested or methodology_version(metrics) >= METHODOLOGY_VERSION:
             continue
         p = (metrics or {}).get("independent_event_excess_pvalue")
         candidates.append(
             {
                 "hypothesis": h,
-                "plan": plan,
                 "metrics": metrics or {},
                 # PROMISING first, then strongest evidence.
                 "rank": (
@@ -103,15 +102,22 @@ async def select_stale_for_retest(session: AsyncSession, limit: int) -> list[dic
             }
         )
     candidates.sort(key=lambda c: c["rank"])
-    # One re-test per original idea even if it appears in several runs.
+
+    # One re-test per original idea even if it appears in several runs; plans
+    # are loaded only for ideas still in the running.
+    out: list[dict[str, Any]] = []
     seen_titles: set[str] = set()
-    out = []
     for c in candidates:
-        title = c["hypothesis"].title
-        if title in seen_titles:
+        h = c["hypothesis"]
+        if h.title in seen_titles:
             continue
-        seen_titles.add(title)
-        out.append(c)
+        plan = await session.scalar(
+            select(ResearchPlanRecord.payload).where(ResearchPlanRecord.hypothesis_id == h.id)
+        )
+        if not plan or plan.get("validation_stage") == ValidationStage.FINAL_HOLDOUT.value:
+            continue
+        seen_titles.add(h.title)
+        out.append({**c, "plan": plan})
         if len(out) >= limit:
             break
     return out
@@ -123,12 +129,9 @@ async def retest_one(
     """Re-run a stored plan under the current methodology as a linked new record."""
     from uuid import uuid4
 
-    from app.agents.backtesting.agent import BacktestingAgent
-    from app.agents.critic.agent import EvaluationCriticAgent
-    from app.agents.memory.agent import ResearchMemoryAgent, embed_text
-    from app.agents.planning.agent import ResearchPlanningAgent
-    from app.schemas.agents import CriticRequest
     from app.schemas.domain import Hypothesis, ResearchPlan
+    from app.services.experiment_history import retest_title
+    from app.services.experiment_runner import run_and_record
 
     original: HypothesisRecord = candidate["hypothesis"]
     old_metrics: dict = candidate["metrics"]
@@ -141,12 +144,12 @@ async def retest_one(
         HypothesisRecord(
             id=hyp.hypothesis_id,
             research_run_id=research_run_id,
-            title=f"Re-test (methodology {METHODOLOGY_VERSION}): {original.title}"[:512],
+            title=retest_title(original.title, METHODOLOGY_VERSION),
             status="GENERATED",
             confidence=hyp.confidence,
             payload={
                 **hyp.model_dump(mode="json"),
-                "research_type": "RETEST",
+                "research_type": ResearchType.RETEST.value,
                 "retest_of": str(original.id),
             },
             pipeline_outcome="ADVANCED_TO_BACKTESTING",
@@ -168,24 +171,16 @@ async def retest_one(
             "validation_stage": ValidationStage.DISCOVERY,
         }
     )
-    await ResearchPlanningAgent()._persist(session, plan)
-    result = await BacktestingAgent().run(session, plan, research_run_id=research_run_id, persist=True)
-    evaluation = await EvaluationCriticAgent().run(
+    result, evaluation = await run_and_record(
         session,
-        CriticRequest(hypothesis=hyp, plan=plan, result=result),
-        research_run_id=research_run_id,
-        persist=True,
+        research_run_id,
+        hyp,
+        plan,
+        reason=(
+            f"Autopilot re-test of {original.id} "
+            f"(methodology {old_version} -> {METHODOLOGY_VERSION})."
+        ),
     )
-    rec = await session.get(HypothesisRecord, hyp.hypothesis_id)
-    rec.status = evaluation.status.value
-    rec.pipeline_outcome = evaluation.status.value
-    rec.pipeline_reason = (
-        f"Autopilot re-test of {original.id} (methodology {old_version} -> {METHODOLOGY_VERSION})."
-    )
-    vec, model = embed_text(hyp.hypothesis_statement)
-    await ResearchMemoryAgent()._persist_embedding(session, hyp.hypothesis_id, vec, model)
-    await session.commit()
-
     m = result.metrics
     return {
         "title": original.title,
@@ -282,24 +277,14 @@ async def run_autopilot_cycle(*, force: bool = False) -> dict[str, Any]:
     async with AsyncSessionLocal() as session:
         streak = await recent_failure_streak(session)
     if streak >= settings.autopilot_max_consecutive_failures and not force:
-        reason = f"circuit_breaker:{streak}_consecutive_failures"
-        jobs._LAST_EXECUTION["last_skip_reason"] = reason
-        logger.warning("autopilot_skipped", reason=reason)
-        return {"skipped": reason}
+        return {"skipped": jobs.record_skip(f"circuit_breaker:{streak}_consecutive_failures").skip_reason}
 
-    run_id: UUID | None = None
-    try:
-        run_id = await jobs.run_scheduled_research_cycle(force=force)
-    except Exception as exc:  # noqa: BLE001 — recorded; re-tests still run
-        notes.append(f"Research cycle failed: {type(exc).__name__}: {exc}")
-        run_id = (
-            UUID(jobs._LAST_EXECUTION["last_run_id"])
-            if jobs._LAST_EXECUTION.get("last_run_id")
-            else None
-        )
+    outcome = await jobs.run_scheduled_research_cycle(force=force)
+    if outcome.error:
+        notes.append(f"Research cycle failed: {outcome.error}")  # re-tests still run
+    run_id = outcome.run_id
     if run_id is None:
-        reason = jobs._LAST_EXECUTION.get("last_skip_reason") or "no_run"
-        return {"skipped": reason}
+        return {"skipped": outcome.skip_reason or outcome.error or "no_run"}
 
     retests: list[dict] = []
     async with AsyncSessionLocal() as session:

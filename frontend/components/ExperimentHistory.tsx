@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { badgeClass, evaluationStatusLabel, formatDateTime, statusTone } from "@/lib/format";
+import { fmtPct } from "@/lib/backtestChart";
 import type { ExperimentHistoryResponse, ExperimentHistoryRow } from "@/lib/types";
 
 const GATE_SHORT: Record<string, string> = {
@@ -24,11 +25,45 @@ const TYPE_LABEL: Record<string, string> = {
 };
 
 function pct(x: number | null): string {
-  return x == null ? "—" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(2)}%`;
+  return x == null ? "—" : `${x >= 0 ? "+" : ""}${fmtPct(x)}`;
 }
 
 function num(x: number | null, digits = 3): string {
   return x == null ? "—" : x.toFixed(digits);
+}
+
+const GATE_LEGEND: [string, string][] = [
+  ["PASS", "pass"],
+  ["PARTIAL", "partial"],
+  ["FAIL", "fail"],
+  ["NOT_TESTED", "not tested"],
+];
+
+function FilterSelect({
+  value,
+  onChange,
+  label,
+  options,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  label: string;
+  options: [string, string][];
+}) {
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      aria-label={label}
+      className="ql-focus rounded border border-ink-700 bg-ink-900 px-2 py-1 text-ink-200"
+    >
+      {options.map(([v, text]) => (
+        <option key={v} value={v}>
+          {text}
+        </option>
+      ))}
+    </select>
+  );
 }
 
 function gateDot(state: string): string {
@@ -147,42 +182,31 @@ export function ExperimentHistory({ data }: { data: ExperimentHistoryResponse })
           aria-label="Search ideas"
           className="ql-focus w-56 rounded border border-ink-700 bg-ink-900 px-2 py-1 text-ink-100 placeholder:text-ink-600"
         />
-        <select
+        <FilterSelect
           value={status}
-          onChange={(e) => setStatus(e.target.value)}
-          aria-label="Filter by status"
-          className="ql-focus rounded border border-ink-700 bg-ink-900 px-2 py-1 text-ink-200"
-        >
-          <option value="ALL">All statuses</option>
-          {statuses.map((st) => (
-            <option key={st} value={st}>
-              {evaluationStatusLabel(st)}
-            </option>
-          ))}
-        </select>
-        <select
+          onChange={setStatus}
+          label="Filter by status"
+          options={[
+            ["ALL", "All statuses"],
+            ...statuses.map((st): [string, string] => [st, evaluationStatusLabel(st)]),
+          ]}
+        />
+        <FilterSelect
           value={kind}
-          onChange={(e) => setKind(e.target.value)}
-          aria-label="Filter by kind"
-          className="ql-focus rounded border border-ink-700 bg-ink-900 px-2 py-1 text-ink-200"
-        >
-          <option value="ALL">All kinds</option>
-          {Object.entries(TYPE_LABEL).map(([k, label]) => (
-            <option key={k} value={k}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <select
+          onChange={setKind}
+          label="Filter by kind"
+          options={[["ALL", "All kinds"], ...Object.entries(TYPE_LABEL)]}
+        />
+        <FilterSelect
           value={side}
-          onChange={(e) => setSide(e.target.value)}
-          aria-label="Filter by side"
-          className="ql-focus rounded border border-ink-700 bg-ink-900 px-2 py-1 text-ink-200"
-        >
-          <option value="ALL">Long and short</option>
-          <option value="LONG">Long</option>
-          <option value="SHORT">Short</option>
-        </select>
+          onChange={setSide}
+          label="Filter by side"
+          options={[
+            ["ALL", "Long and short"],
+            ["LONG", "Long"],
+            ["SHORT", "Short"],
+          ]}
+        />
         <label className="flex items-center gap-2 text-ink-400">
           <input
             type="checkbox"
@@ -192,18 +216,11 @@ export function ExperimentHistory({ data }: { data: ExperimentHistoryResponse })
           Current methodology only
         </label>
         <span className="ml-auto flex items-center gap-3 text-xs text-ink-500">
-          <span className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-accent" /> pass
-          </span>
-          <span className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-amber-400" /> partial
-          </span>
-          <span className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-red-400" /> fail
-          </span>
-          <span className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-ink-600" /> not tested
-          </span>
+          {GATE_LEGEND.map(([state, text]) => (
+            <span key={state} className="flex items-center gap-1">
+              <span className={`h-2 w-2 rounded-full ${gateDot(state)}`} /> {text}
+            </span>
+          ))}
         </span>
       </div>
 

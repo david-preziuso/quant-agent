@@ -16,6 +16,17 @@ def _safe_div(num: float, den: float, default: float = 0.0) -> float:
     return float(num / den)
 
 
+def _vol_sharpe(equity: pd.Series, periods_per_year: int) -> tuple[pd.Series, float, float, float]:
+    """(daily returns, annualised volatility, mean daily return, Sharpe) of a curve."""
+    daily_ret = equity.pct_change().dropna()
+    if not len(daily_ret):
+        return daily_ret, 0.0, 0.0, 0.0
+    vol = float(daily_ret.std(ddof=0) * math.sqrt(periods_per_year))
+    mean_ret = float(daily_ret.mean())
+    sharpe = _safe_div(mean_ret * periods_per_year, vol) if vol else 0.0
+    return daily_ret, vol, mean_ret, sharpe
+
+
 def max_drawdown(equity: pd.Series) -> float:
     if equity.empty:
         return 0.0
@@ -70,10 +81,7 @@ def compute_performance_metrics(
     else:
         cagr = 0.0
 
-    daily_ret = eq.pct_change().dropna()
-    vol = float(daily_ret.std(ddof=0) * math.sqrt(periods_per_year)) if len(daily_ret) else 0.0
-    mean_ret = float(daily_ret.mean()) if len(daily_ret) else 0.0
-    sharpe = _safe_div(mean_ret * periods_per_year, vol) if vol else 0.0
+    daily_ret, vol, mean_ret, sharpe = _vol_sharpe(eq, periods_per_year)
 
     # Downside deviation vs a 0% target, averaged over ALL periods
     # (not the std of losing days around their own mean).
@@ -89,10 +97,7 @@ def compute_performance_metrics(
     hedged_vals = [p.hedged_equity for p in equity_curve]
     if all(v is not None for v in hedged_vals):
         h = pd.Series(hedged_vals, index=eq.index, dtype=float)
-        h_ret = h.pct_change().dropna()
-        h_vol = float(h_ret.std(ddof=0) * math.sqrt(periods_per_year)) if len(h_ret) else 0.0
-        h_mean = float(h_ret.mean()) if len(h_ret) else 0.0
-        h_sharpe = _safe_div(h_mean * periods_per_year, h_vol) if h_vol else 0.0
+        _, h_vol, _, h_sharpe = _vol_sharpe(h, periods_per_year)
         excess_return = float(h.iloc[-1] / h.iloc[0] - 1.0) if h.iloc[0] else 0.0
         hedged_fields = {
             "excess_basis": "hedged",
