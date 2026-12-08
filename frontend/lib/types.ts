@@ -571,3 +571,53 @@ export interface ResearchExportResponse {
   status: string;
   error: string | null;
 }
+
+/** One backtested experiment in the history view (GET /experiments). */
+export interface ExperimentHistoryRow {
+  hypothesis_id: string;
+  research_run_id: string;
+  run_trigger: string | null;
+  preregistration: string | null;
+  created_at: string | null;
+  title: string;
+  idea_key: string;
+  status: string;
+  human_review: string | null;
+  research_type: "NEW" | "FOLLOW_UP" | "PREREGISTERED" | "RETEST";
+  retest_of: string | null;
+  retested_by: string[];
+  side: "LONG" | "SHORT";
+  hypothesis_type: string | null;
+  holding_period: number | null;
+  universe_size: number;
+  methodology_version: number;
+  is_current_methodology: boolean;
+  hedge_method: string | null;
+  event_count: number | null;
+  independent_event_count: number | null;
+  mean_excess: number | null;
+  pvalue: number | null;
+  oos_mean_excess: number | null;
+  portfolio_excess: number | null;
+  deflated_sharpe: number | null;
+  bh_adjusted_p: number | null;
+  holdout_status: "EVALUATED" | "UNTOUCHED" | "NONE";
+  holdout_mean_excess: number | null;
+  validation_score: number | null;
+  gates: { name: string; state: string }[];
+  risk_flags: string[];
+}
+
+export interface ExperimentHistoryResponse {
+  current_methodology_version: number;
+  summary: {
+    experiments: number;
+    ideas: number;
+    by_status: Record<string, number>;
+    by_methodology_version: Record<string, number>;
+    by_research_type: Record<string, number>;
+    stale: number;
+    holdouts_evaluated: number;
+  };
+  experiments: ExperimentHistoryRow[];
+}

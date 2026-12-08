@@ -73,6 +73,17 @@ class Settings(BaseSettings):
         le=200,
         validation_alias=AliasChoices("MAX_QUEUED_RESEARCH_ITEMS"),
     )
+    # Autopilot (see app/services/autopilot.py).
+    autopilot_enabled: bool = Field(
+        default=True, validation_alias=AliasChoices("AUTOPILOT_ENABLED")
+    )
+    autopilot_retests_per_night: int = Field(
+        default=3, ge=0, le=20, validation_alias=AliasChoices("AUTOPILOT_RETESTS_PER_NIGHT")
+    )
+    autopilot_max_consecutive_failures: int = Field(
+        default=3, ge=1, le=20,
+        validation_alias=AliasChoices("AUTOPILOT_MAX_CONSECUTIVE_FAILURES"),
+    )
     min_followup_priority: str = Field(
         default="MEDIUM",
         validation_alias=AliasChoices("MIN_FOLLOWUP_PRIORITY"),

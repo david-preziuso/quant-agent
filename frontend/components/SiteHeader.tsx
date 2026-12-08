@@ -16,6 +16,9 @@ export function SiteHeader() {
           <Link href="/" className="ql-focus rounded-sm hover:text-ink-100">
             Brief
           </Link>
+          <Link href="/history" className="ql-focus rounded-sm hover:text-ink-100">
+            History
+          </Link>
           <span className="hidden font-mono text-[10px] uppercase tracking-[0.12em] text-ink-600 sm:inline">
             research only · no trading
           </span>
