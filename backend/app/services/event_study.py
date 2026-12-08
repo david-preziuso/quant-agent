@@ -12,6 +12,8 @@ from app.agents.backtesting.engine import (
     rules_mask,
     side_gross_return,
 )
+from app.services.beta import beta_at_signal, betas_for
+from app.services.transaction_costs import borrow_cost_frac
 from app.schemas.domain import (
     EntryRules,
     ExitRules,
@@ -72,6 +74,7 @@ class BenchmarkIndex:
         self.ordinals = np.array([d.toordinal() for d in bf.index.date], dtype=np.int64)
         self.opens = _col(bf, "open")
         self.closes = _col(bf, "close")
+        self.close_series = pd.Series(self.closes, index=bf.index)
 
     def window_return(self, entry_date: date, exit_date: date) -> float | None:
         """Entry-day open to exit-day close (trades enter at the open).
@@ -146,6 +149,7 @@ def generate_event_trades_for_symbol(
     cost_frac = transaction_cost_bps / 10_000.0
     side = entry_rules.side
     n = len(enriched)
+    betas = betas_for(enriched, bench.close_series) if bench is not None else None
     last_signal_i = -10**9
     last_exit_date: date | None = None
     signal = rules_mask(enriched, entry_rules.conditions, entry_rules.logic)
@@ -185,10 +189,15 @@ def generate_event_trades_for_symbol(
             entry_d, exit_d = dates[entry_idx], dates[exit_idx]
             if backtest_end is not None and exit_d > backtest_end:
                 continue
-            net = side_gross_return(side, entry_px, exit_px) - 2.0 * cost_frac
+            net = (
+                side_gross_return(side, entry_px, exit_px)
+                - 2.0 * cost_frac
+                - borrow_cost_frac(side, exit_idx - entry_idx + 1)
+            )
             bench_ret = bench.window_return(entry_d, exit_d) if bench is not None else None
             # Hedged: long stock / short benchmark, or short stock / long benchmark.
-            excess = hedged_excess(side, net, bench_ret)
+            beta = beta_at_signal(betas, entry_idx)
+            excess = hedged_excess(side, net, bench_ret, beta)
             if max_exit is None or exit_d > max_exit:
                 max_exit = exit_d
             if horizon_stats is not None and excess is not None:
@@ -217,6 +226,7 @@ def generate_event_trades_for_symbol(
                     benchmark_return_pct=bench_ret,
                     excess_return_pct=excess,
                     outcome=outcome,  # type: ignore[arg-type]
+                    hedge_beta=beta if bench is not None else None,
                 )
             )
         last_signal_i = i
@@ -496,11 +506,14 @@ def aggregate_event_metrics(
     )
 
 
-def hedged_excess(side: str, net: float, bench_ret: float | None) -> float | None:
-    """Return of the trade paired with an equal and opposite benchmark position."""
+def hedged_excess(
+    side: str, net: float, bench_ret: float | None, beta: float = 1.0
+) -> float | None:
+    """Return of the trade paired with an opposite benchmark position of ``beta`` units."""
     if bench_ret is None:
         return None
-    return net - bench_ret if side == "LONG" else net + bench_ret
+    hedge = beta * bench_ret
+    return net - hedge if side == "LONG" else net + hedge
 
 
 def attach_event_matched_excess(
@@ -519,7 +532,9 @@ def attach_event_matched_excess(
             enriched.append(t)
             continue
         bench_ret = bench.window_return(t.entry_date, t.exit_date) if bench is not None else None
-        excess = hedged_excess(t.side, t.return_pct, bench_ret)
+        excess = hedged_excess(
+            t.side, t.return_pct, bench_ret, t.hedge_beta if t.hedge_beta is not None else 1.0
+        )
         outcome = t.outcome
         if outcome is None:
             if t.return_pct > 1e-12:

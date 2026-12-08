@@ -18,13 +18,16 @@ History:
       position, so portfolio excess, drawdown and the deflated Sharpe measure
       the idea rather than the market (flat days count as 0, not -SPY).
       Short ideas are supported and graded as short stock / long SPY.
+  6 - Hedges sized by each stock's beta to SPY (one year of daily returns up
+      to the signal day, Blume-adjusted, clipped to 0.25-3), instead of dollar
+      for dollar. Shorts pay a 0.5%/year borrow fee per day held.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-METHODOLOGY_VERSION = 5
+METHODOLOGY_VERSION = 6
 
 
 def methodology_version(metrics: dict[str, Any] | None) -> int:

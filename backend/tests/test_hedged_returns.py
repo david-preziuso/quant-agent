@@ -55,7 +55,8 @@ SPY = _frame(
 
 
 @pytest.mark.parametrize("side", ["LONG", "SHORT"])
-def test_stock_that_moves_with_spy_is_flat_when_hedged(side):
+def test_stock_that_moves_with_spy_is_flat_when_hedged(side, monkeypatch):
+    monkeypatch.setattr("app.services.transaction_costs.SHORT_BORROW_BPS_PER_YEAR", 0.0)
     # Stock tracks SPY exactly: unhedged curve moves, hedged curve stays at 1.
     stock = SPY.copy()
     trade = _trade(side, 1, 5, stock)
@@ -65,7 +66,8 @@ def test_stock_that_moves_with_spy_is_flat_when_hedged(side):
         assert p.hedged_equity == pytest.approx(1.0, abs=1e-9)
 
 
-def test_short_of_a_falling_stock_gains_when_spy_is_flat():
+def test_short_of_a_falling_stock_gains_when_spy_is_flat(monkeypatch):
+    monkeypatch.setattr("app.services.transaction_costs.SHORT_BORROW_BPS_PER_YEAR", 0.0)
     flat = _frame([100.0] * 8)
     stock = _frame([100, 100, 95, 90, 90, 90, 90, 90])
     trade = _trade("SHORT", 1, 5, stock)
@@ -222,3 +224,44 @@ def test_ledger_prefers_hedged_sharpes_but_falls_back_to_legacy():
     full = asyncio.run(run([legacy, *many]))
     assert 0.5 not in full.sharpes_per_period
     assert len(full.sharpes_per_period) == MIN_SAME_BASIS_SHARPES
+
+
+def test_short_borrow_fee_charged_per_day_held():
+    from app.agents.backtesting.engine import generate_trades_for_symbol
+    from app.schemas.domain import EntryRules, ExitRules
+    from app.services.transaction_costs import (
+        SHORT_BORROW_BPS_PER_YEAR,
+        borrow_cost_frac,
+        daily_borrow_frac,
+    )
+
+    assert borrow_cost_frac("LONG", 20) == 0.0
+    assert borrow_cost_frac("SHORT", 252) == pytest.approx(SHORT_BORROW_BPS_PER_YEAR / 10_000)
+
+    # Flat stock, flat SPY: a 4-day short loses exactly 4 days of borrow.
+    flat = _frame([100.0] * 8)
+    trade = _trade("SHORT", 1, 4, flat)
+    curve = build_equity_curves({"AAA": flat}, [trade], [0.0], benchmark_frame=flat)[0.0]
+    assert curve[-1].hedged_equity == pytest.approx((1 - daily_borrow_frac("SHORT")) ** 4)
+    assert curve[-1].equity == pytest.approx((1 - daily_borrow_frac("SHORT")) ** 4)
+
+    rules = EntryRules(
+        conditions=[
+            SignalCondition(feature=FeatureName.RETURN_1D, operator=ConditionOperator.GT, value=-1.0)
+        ],
+        side="SHORT",
+    )
+    long_idx = pd.bdate_range("2024-01-01", periods=60)
+    flat60 = pd.DataFrame(
+        {"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1e6},
+        index=long_idx,
+    )
+    trades = generate_trades_for_symbol(
+        "AAA",
+        flat60,
+        rules,
+        ExitRules(holding_period_days=5),
+        transaction_cost_bps=0.0,
+    )
+    assert trades
+    assert trades[0].return_pct == pytest.approx(-borrow_cost_frac("SHORT", 5))

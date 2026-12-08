@@ -7,6 +7,24 @@ from app.schemas.domain import PerformanceMetrics, TradeRecord
 
 DEFAULT_BPS_SCENARIOS = (1.0, 5.0, 10.0)
 
+# Annual fee to borrow shares for a short sale. Liquid S&P 500 names are
+# usually "general collateral" at roughly 0.25-0.5% a year; 0.5% is the
+# conservative end. Charged per trading day held, on SHORT positions only.
+SHORT_BORROW_BPS_PER_YEAR = 50.0
+TRADING_DAYS_PER_YEAR = 252
+
+
+def daily_borrow_frac(side: str) -> float:
+    """Borrow cost per trading day held, as a fraction of notional."""
+    if side != "SHORT":
+        return 0.0
+    return SHORT_BORROW_BPS_PER_YEAR / 10_000.0 / TRADING_DAYS_PER_YEAR
+
+
+def borrow_cost_frac(side: str, holding_days: int) -> float:
+    """Total borrow cost of a position held ``holding_days`` trading days."""
+    return daily_borrow_frac(side) * max(int(holding_days), 1)
+
 
 def estimate_round_trip_cost_frac(n_trades: int, bps_per_side: float) -> float:
     """
