@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.db.models import (
     BacktestResultRecord,
     Base,
+    EvaluationRecord,
     HypothesisRecord,
     ResearchPlanRecord,
     ResearchRun,
@@ -50,6 +51,9 @@ def test_failure_streak_counts_only_recent_consecutive_failures():
     assert asyncio.run(go()) == 2
 
 
+UNEVALUATED = {"GENERATED", "ADVANCED_TO_BACKTESTING"}
+
+
 async def _add(
     s, run, title, status, version, *, p=0.05, payload=None, stage="DISCOVERY", parent=None
 ):
@@ -64,6 +68,8 @@ async def _add(
         metrics={"methodology_version": version, "independent_event_excess_pvalue": p},
     ))
     s.add(ResearchPlanRecord(hypothesis_id=h.id, payload={"validation_stage": stage}))
+    if status not in UNEVALUATED:  # a verdict always comes with an evaluation
+        s.add(EvaluationRecord(hypothesis_id=h.id, status=status, validation_score=0, payload={}))
     await s.flush()
     return h
 
@@ -127,6 +133,28 @@ def test_stale_selection_skips_rules_already_preregistered():
 
     picked, expected = asyncio.run(go())
     assert picked == expected
+
+
+def test_stale_selection_includes_results_never_evaluated():
+    old = METHODOLOGY_VERSION - 1
+
+    async def go():
+        engine, s = await _session()
+        run = _run()
+        s.add(run)
+        await s.flush()
+        # Backtested, but the run stopped before the critic: no evaluation.
+        orphan = await _add(s, run, "Orphan", "ADVANCED_TO_BACKTESTING", old, p=0.01)
+        # Same stuck status but evaluated (e.g. rejected later): not eligible.
+        judged = await _add(s, run, "Judged", "ADVANCED_TO_BACKTESTING", old, p=0.01)
+        s.add(EvaluationRecord(hypothesis_id=judged.id, status="REJECTED", validation_score=0, payload={}))
+        await s.flush()
+        picked = await autopilot.select_stale_for_retest(s, limit=5)
+        await engine.dispose()
+        return [c["hypothesis"].id for c in picked], orphan.id
+
+    picked, orphan_id = asyncio.run(go())
+    assert picked == [orphan_id]
 
 
 def test_disabled_and_circuit_breaker_skip_before_running(monkeypatch):
