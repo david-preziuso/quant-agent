@@ -230,6 +230,10 @@ class BacktestingAgent:
             from app.services.universe import get_sector_map as _sectors
 
             asset_bars = add_sector_relative_returns(asset_bars, _sectors())
+        if benchmark_frame is not None and not benchmark_frame.empty:
+            from app.services.beta import add_beta_column
+
+            asset_bars = add_beta_column(asset_bars, benchmark_frame["close"])
 
         working_plan = plan
         if plan.validation_stage in {
@@ -436,8 +440,17 @@ class BacktestingAgent:
             scenario_metrics = _cost_scenario_metrics(
                 working_plan, asset_bars, curve_trades, benchmark_frame
             )
+        betas = [t.hedge_beta for t in curve_trades if t.hedge_beta is not None]
+        if any(t.side == "SHORT" for t in curve_trades):
+            from app.services.transaction_costs import SHORT_BORROW_BPS_PER_YEAR
+
+            metrics = metrics.model_copy(
+                update={"short_borrow_bps_per_year": SHORT_BORROW_BPS_PER_YEAR}
+            )
         metrics = metrics.model_copy(
             update={
+                "hedge_method": "beta" if betas else "dollar",
+                "mean_hedge_beta": float(sum(betas) / len(betas)) if betas else None,
                 "methodology_version": METHODOLOGY_VERSION,
                 "total_trade_count": len(trades),
                 "stored_trade_count": min(len(trades), MAX_STORED_TRADES),

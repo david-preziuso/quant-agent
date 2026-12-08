@@ -372,6 +372,10 @@ class PerformanceMetrics(BaseModel):
     excess_return: float
     # "hedged" or "total_minus_benchmark" (legacy, unhedged).
     excess_basis: str | None = None
+    # "beta" (hedge sized by each stock's point-in-time beta) or "dollar".
+    hedge_method: str | None = None
+    mean_hedge_beta: float | None = None
+    short_borrow_bps_per_year: float | None = None
     hedged_sharpe: float | None = None
     hedged_max_drawdown: float | None = None
     hedged_volatility: float | None = None
@@ -468,6 +472,9 @@ class TradeRecord(BaseModel):
     benchmark_return_pct: float | None = None
     excess_return_pct: float | None = None
     outcome: Literal["WIN", "LOSS", "FLAT"] | None = None
+    # Benchmark units hedged per unit of position (point-in-time beta at the
+    # signal); None = 1.0 (dollar-for-dollar).
+    hedge_beta: float | None = None
 
 
 class EquityPoint(BaseModel):

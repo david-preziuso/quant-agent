@@ -18,8 +18,10 @@ from app.schemas.domain import (
     SignalCondition,
     TradeRecord,
 )
+from app.services.beta import beta_at_signal, betas_for
 from app.services.features import enrich_ohlcv
 from app.services.metrics import compute_performance_metrics
+from app.services.transaction_costs import borrow_cost_frac, daily_borrow_frac
 
 
 INDEX_MEMBER_COLUMN = "index_member"
@@ -143,6 +145,7 @@ def generate_trades_for_symbol(
     transaction_cost_bps: float = 5.0,
     backtest_start: date | None = None,
     backtest_end: date | None = None,
+    benchmark_close: pd.Series | None = None,
 ) -> list[TradeRecord]:
     """
     Generate trades for one symbol.
@@ -169,6 +172,7 @@ def generate_trades_for_symbol(
     hold = max(int(exit_rules.holding_period_days), 1)
     cost_frac = transaction_cost_bps / 10_000.0
     side = entry_rules.side
+    betas = betas_for(enriched, benchmark_close) if benchmark_close is not None else None
 
     while i < n - 1:
         d = dates[i]
@@ -265,8 +269,8 @@ def generate_trades_for_symbol(
                     break
 
         gross = side_gross_return(side, entry_px, exit_px)
-        # Round-trip costs: entry + exit
-        net = gross - 2.0 * cost_frac
+        # Round-trip costs: entry + exit, plus borrow for shorts.
+        net = gross - 2.0 * cost_frac - borrow_cost_frac(side, exit_idx - entry_idx + 1)
 
         trades.append(
             TradeRecord(
@@ -278,6 +282,7 @@ def generate_trades_for_symbol(
                 exit_price=exit_px,
                 return_pct=net,
                 cost_bps=transaction_cost_bps * 2.0,
+                hedge_beta=beta_at_signal(betas, entry_idx) if betas is not None else None,
             )
         )
         # No overlapping trades for the same symbol
@@ -342,10 +347,10 @@ def build_equity_curves(
     which is linear in cost, so every cost level shares the same pass.
 
     With a benchmark, each point also carries ``hedged_equity``: the same
-    portfolio with every position paired with an equal and opposite benchmark
-    position (long stock / short SPY, or short stock / long SPY). Its daily
-    return is the mean over open positions of
-    (gross - side * benchmark return over the same interval - units*cost),
+    portfolio with every position paired with an opposite benchmark position
+    of ``hedge_beta`` units (long stock / short SPY, or short stock / long
+    SPY). Its daily return is the mean over open positions of
+    (gross - side * beta * benchmark return over the same interval - units*cost),
     and 0 when flat, so it measures the idea's own edge without the market's
     moves. Costs of the benchmark leg are not charged.
     """
@@ -450,9 +455,11 @@ def build_equity_curves(
             if parts is None:
                 continue
             side_sign = 1.0 if trade.side == "LONG" else -1.0
-            b_ret = b_oc if d == trade.entry_date else b_cc
-            g_sum += parts[0]
-            h_sum += parts[0] - side_sign * b_ret
+            beta = trade.hedge_beta if trade.hedge_beta is not None else 1.0
+            b_ret = beta * (b_oc if d == trade.entry_date else b_cc)
+            borrow = daily_borrow_frac(trade.side)
+            g_sum += parts[0] - borrow
+            h_sum += parts[0] - borrow - side_sign * b_ret
             u_sum += parts[1]
             k += 1
 
@@ -505,6 +512,11 @@ def run_backtest(
 ) -> tuple[list[TradeRecord], list[EquityPoint]]:
     """Execute a research plan against provided OHLCV frames."""
     all_trades: list[TradeRecord] = []
+    bench_close = (
+        benchmark_frame["close"]
+        if benchmark_frame is not None and not benchmark_frame.empty
+        else None
+    )
     for symbol in plan.asset_universe:
         key = symbol.upper()
         frame = bars_by_symbol.get(key)
@@ -522,6 +534,7 @@ def run_backtest(
             transaction_cost_bps=plan.transaction_cost_bps,
             backtest_start=plan.backtest_start,
             backtest_end=plan.backtest_end,
+            benchmark_close=bench_close,
         )
         all_trades.extend(trades)
 

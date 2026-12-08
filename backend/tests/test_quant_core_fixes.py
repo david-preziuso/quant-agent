@@ -50,7 +50,9 @@ def test_short_return_is_one_minus_exit_over_entry():
     assert side_gross_return("LONG", 100.0, 110.0) == pytest.approx(0.10)
 
 
-def test_engine_short_trade_return_uses_correct_formula():
+def test_engine_short_trade_return_uses_correct_formula(monkeypatch):
+    # Price formula only; the borrow fee is tested separately.
+    monkeypatch.setattr("app.services.transaction_costs.SHORT_BORROW_BPS_PER_YEAR", 0.0)
     frame = _make_ohlcv(80, seed=3)
     trades = generate_trades_for_symbol(
         "X",
