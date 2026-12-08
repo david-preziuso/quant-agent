@@ -187,7 +187,8 @@ def generate_event_trades_for_symbol(
                 continue
             net = side_gross_return(side, entry_px, exit_px) - 2.0 * cost_frac
             bench_ret = bench.window_return(entry_d, exit_d) if bench is not None else None
-            excess = (net - bench_ret) if bench_ret is not None else None
+            # Hedged: long stock / short benchmark, or short stock / long benchmark.
+            excess = hedged_excess(side, net, bench_ret)
             if max_exit is None or exit_d > max_exit:
                 max_exit = exit_d
             if horizon_stats is not None and excess is not None:
@@ -495,6 +496,13 @@ def aggregate_event_metrics(
     )
 
 
+def hedged_excess(side: str, net: float, bench_ret: float | None) -> float | None:
+    """Return of the trade paired with an equal and opposite benchmark position."""
+    if bench_ret is None:
+        return None
+    return net - bench_ret if side == "LONG" else net + bench_ret
+
+
 def attach_event_matched_excess(
     trades: list[TradeRecord],
     benchmark_frame: pd.DataFrame | None,
@@ -511,7 +519,7 @@ def attach_event_matched_excess(
             enriched.append(t)
             continue
         bench_ret = bench.window_return(t.entry_date, t.exit_date) if bench is not None else None
-        excess = (t.return_pct - bench_ret) if bench_ret is not None else None
+        excess = hedged_excess(t.side, t.return_pct, bench_ret)
         outcome = t.outcome
         if outcome is None:
             if t.return_pct > 1e-12:

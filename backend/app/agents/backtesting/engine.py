@@ -340,6 +340,14 @@ def build_equity_curves(
 
     Daily portfolio return = mean over open positions of (gross - units*cost),
     which is linear in cost, so every cost level shares the same pass.
+
+    With a benchmark, each point also carries ``hedged_equity``: the same
+    portfolio with every position paired with an equal and opposite benchmark
+    position (long stock / short SPY, or short stock / long SPY). Its daily
+    return is the mean over open positions of
+    (gross - side * benchmark return over the same interval - units*cost),
+    and 0 when flat, so it measures the idea's own edge without the market's
+    moves. Costs of the benchmark leg are not charged.
     """
     out: dict[float, list[EquityPoint]] = {float(b): [] for b in cost_bps_list}
     if not bars_by_symbol and benchmark_frame is None:
@@ -393,6 +401,11 @@ def build_equity_curves(
     bench_close = (
         dict(zip(bf.index.date, bf["close"].astype(float))) if bf is not None else {}
     )
+    bench_open = (
+        dict(zip(bf.index.date, bf["open"].astype(float)))
+        if bf is not None and "open" in bf.columns
+        else {}
+    )
 
     # Index trades by the curve days they are open (O(total holding days)).
     import bisect
@@ -406,10 +419,26 @@ def build_equity_curves(
 
     costs = [(float(b), float(b) / 10_000.0) for b in cost_bps_list]
     equity = {b: 1.0 for b, _ in costs}
+    hedged = {b: 1.0 for b, _ in costs}
     bench_equity = 1.0
     prev_bench_close: float | None = None
     for d in dates:
+        bclose = bench_close.get(d) if bf is not None else None
+        # Benchmark return close-to-close (held overnight) and open-to-close
+        # (a position entered at today's open).
+        b_cc = (
+            bclose / prev_bench_close - 1.0
+            if bclose is not None and prev_bench_close
+            else 0.0
+        )
+        bopen = bench_open.get(d)
+        b_oc = (
+            bclose / bopen - 1.0
+            if bclose is not None and bopen is not None and np.isfinite(bopen) and bopen > 0
+            else b_cc
+        )
         g_sum = 0.0
+        h_sum = 0.0
         u_sum = 0.0
         k = 0
         for trade in active.get(d, ()):
@@ -420,21 +449,31 @@ def build_equity_curves(
             parts = _position_daily_parts(closes, sym_dates[sym], trade, d)
             if parts is None:
                 continue
+            side_sign = 1.0 if trade.side == "LONG" else -1.0
+            b_ret = b_oc if d == trade.entry_date else b_cc
             g_sum += parts[0]
+            h_sum += parts[0] - side_sign * b_ret
             u_sum += parts[1]
             k += 1
 
-        if bf is not None:
-            bclose = bench_close.get(d)
-            if bclose is not None:
-                if prev_bench_close is not None and prev_bench_close > 0:
-                    bench_equity *= bclose / prev_bench_close
-                prev_bench_close = bclose
+        if bclose is not None:
+            if prev_bench_close is not None and prev_bench_close > 0:
+                bench_equity *= bclose / prev_bench_close
+            prev_bench_close = bclose
 
         for b, frac in costs:
             day_ret = (g_sum - u_sum * frac) / k if k else 0.0
             equity[b] *= 1.0 + day_ret
-            out[b].append(EquityPoint(date=d, equity=equity[b], benchmark_equity=bench_equity))
+            if bf is not None:
+                hedged[b] *= 1.0 + ((h_sum - u_sum * frac) / k if k else 0.0)
+            out[b].append(
+                EquityPoint(
+                    date=d,
+                    equity=equity[b],
+                    benchmark_equity=bench_equity,
+                    hedged_equity=hedged[b] if bf is not None else None,
+                )
+            )
     return out
 
 

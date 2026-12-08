@@ -131,27 +131,29 @@ def apply_rule_checks(
 
     # Empirical risk checks still recorded for context even when sample is weak,
     # but REJECTED is only assigned when evidence is sufficient (see status_from_score).
-    if metrics.max_drawdown < LARGE_DRAWDOWN:
+    if metrics.idea_max_drawdown < LARGE_DRAWDOWN:
         flags.append("LARGE_MAX_DRAWDOWN")
         weaknesses.append(
-            f"Large max drawdown ({metrics.max_drawdown:.1%}; threshold {LARGE_DRAWDOWN:.0%})."
+            f"Large max drawdown ({metrics.idea_max_drawdown:.1%}; threshold {LARGE_DRAWDOWN:.0%})."
         )
         if not insufficient:
             next_steps.append(
                 "Investigate risk controls (stops, position sizing) or regime filters."
             )
     elif not insufficient:
-        strengths.append(f"Drawdown within tolerance ({metrics.max_drawdown:.1%}).")
+        strengths.append(f"Drawdown within tolerance ({metrics.idea_max_drawdown:.1%}).")
 
-    if metrics.sharpe < POOR_SHARPE:
+    if metrics.idea_sharpe < POOR_SHARPE:
         flags.append("POOR_SHARPE")
-        weaknesses.append(f"Poor Sharpe ratio ({metrics.sharpe:.2f}; threshold {POOR_SHARPE}).")
+        weaknesses.append(
+            f"Poor Sharpe ratio ({metrics.idea_sharpe:.2f}; threshold {POOR_SHARPE})."
+        )
         if not insufficient:
             next_steps.append(
                 "Refine signal thresholds or account for costs before promoting further."
             )
     elif not insufficient:
-        strengths.append(f"Acceptable Sharpe ({metrics.sharpe:.2f}).")
+        strengths.append(f"Acceptable Sharpe ({metrics.idea_sharpe:.2f}).")
 
     turnover = _turnover_proxy(metrics, result)
     if not insufficient and turnover > HIGH_TURNOVER_TRADES_PER_YEAR:
@@ -171,7 +173,11 @@ def apply_rule_checks(
         excess_label = "mean event excess return"
     else:
         excess_for_flag = float(metrics.excess_return)
-        excess_label = "portfolio excess return vs buy-and-hold benchmark"
+        excess_label = (
+            "hedged portfolio excess return"
+            if metrics.excess_basis == "hedged"
+            else "portfolio excess return vs buy-and-hold benchmark"
+        )
 
     if excess_for_flag < 0:
         flags.append("NEGATIVE_EXCESS_RETURN")

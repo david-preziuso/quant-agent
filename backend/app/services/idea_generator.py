@@ -100,6 +100,8 @@ class Family:
     affinity: frozenset[AnomalyType]
     # Where the rule can be tested (cross-sectional features need peers).
     scopes: tuple[str, ...] = ("single", "sector", "market")
+    # SHORT ideas are graded as short stock / long SPY.
+    side: str = "LONG"
 
 
 FAMILIES: tuple[Family, ...] = (
@@ -256,6 +258,27 @@ FAMILIES = FAMILIES + (
             (FeatureName.VOLUME_ZSCORE_30D, GT, (1.0,)),
         ),
         (5, 10), frozenset(_HIGH_VOL | _MOM),
+    ),
+    # Short ideas. Deliberately not mirror images of the long families above at
+    # the same thresholds and horizons: a hedged short of the same events is the
+    # same test with the sign flipped, not a new experiment.
+    Family(
+        "overbought_fade", "Overbought fade",
+        "very sharp multi-day rallies overshoot and give part of the move back",
+        HypothesisType.MEAN_REVERSION,
+        ((FeatureName.RETURN_5D, GT, (0.10, 0.15)),),
+        (3, 5), frozenset(_MOM), side="SHORT",
+    ),
+    Family(
+        "gap_up_fade", "Gap-up fade",
+        "large overnight gaps up without unusual volume are often driven by thin "
+        "pre-open orders and partly fill",
+        HypothesisType.MEAN_REVERSION,
+        (
+            (FeatureName.GAP_OPEN, GT, (0.03, 0.05)),
+            (FeatureName.VOLUME_ZSCORE_30D, LT, (1.0,)),
+        ),
+        (2, 5), frozenset(_MOM), side="SHORT",
     ),
 )
 
@@ -416,10 +439,17 @@ def build_candidates(seed: Seed, sectors: dict[str, str]) -> list[Candidate]:
                     if scope == "single"
                     else f"stocks in the {scope_label}"
                 )
+                short = fam.side == "SHORT"
+                direction = "underperform" if short else "outperform"
+                stance = (
+                    "Short the stock, hedged with a long SPY position"
+                    if short
+                    else "Long-only"
+                )
                 statement = (
-                    f"{fam.label}: when the {_describe(conds)}, {where} may outperform "
+                    f"{fam.label}: when the {_describe(conds)}, {where} may {direction} "
                     f"SPY over the next {horizon} trading days, because {fam.story}. "
-                    f"Long-only, {horizon}-day hold, tested on {scope} scope."
+                    f"{stance}, {horizon}-day hold, tested on {scope} scope."
                 )
                 h = Hypothesis(
                     title=f"{fam.label} ({_short(conds)}; {horizon}d) — {scope_label}",
@@ -429,9 +459,11 @@ def build_candidates(seed: Seed, sectors: dict[str, str]) -> list[Candidate]:
                     asset_universe=universe,
                     signal_conditions=conds,
                     expected_behavior=(
-                        f"Positive mean excess return vs SPY over {horizon} trading days "
-                        "after the signal (research hypothesis only)."
+                        f"Positive mean excess return of the {'short' if short else 'long'} "
+                        f"position vs SPY over {horizon} trading days after the signal "
+                        "(research hypothesis only)."
                     ),
+                    side=fam.side,
                     holding_period=horizon,
                     benchmark="SPY",
                     confidence=min(0.85, max(0.4, seed.severity)),

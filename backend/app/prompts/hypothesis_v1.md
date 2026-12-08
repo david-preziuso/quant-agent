@@ -18,6 +18,9 @@ Rules:
   SECTOR_REL_RETURN_20D (20d return minus sector median; multi-stock universes only)
 - Operators: GT, GTE, LT, LTE, EQ, BETWEEN
 - holding_period is trading days (1-60).
+- side is LONG (expect the stock to beat SPY) or SHORT (expect it to lag SPY).
+  Both are graded hedged: LONG = long stock / short SPY, SHORT = short stock /
+  long SPY. Default LONG.
 - Avoid vague language. State exact signal conditions and expected excess return vs SPY.
 - asset_universe should list relevant symbols from the anomalies (or a small coherent sector set).
 - Return at most {{max_hypotheses}} hypotheses, ranked by research interest.

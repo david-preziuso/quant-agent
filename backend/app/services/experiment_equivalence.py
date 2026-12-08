@@ -36,6 +36,7 @@ def experiment_fingerprint(
     expand_universe: bool,
     validation_stage: str | None,
     prior_hypothesis_id: str | UUID | None,
+    side: str = "LONG",
 ) -> str:
     """Stable structural fingerprint — not title-based."""
     family = (
@@ -66,6 +67,9 @@ def experiment_fingerprint(
         "validation_stage": validation_stage or "",
         "prior": str(prior_hypothesis_id) if prior_hypothesis_id else "",
     }
+    if side != "LONG":
+        # Added only for shorts so existing long fingerprints are unchanged.
+        payload["side"] = side
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
@@ -88,6 +92,7 @@ def fingerprint_from_hypothesis(
         expand_universe=expand_universe,
         validation_stage=validation_stage,
         prior_hypothesis_id=prior_hypothesis_id,
+        side=hyp.side,
     )
 
 

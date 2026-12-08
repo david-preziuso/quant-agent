@@ -128,6 +128,7 @@ def build_child_hypothesis_from_recommendation(
         expected_behavior=_expected_behavior(new_type, parent),
         holding_period=parent.holding_period,
         benchmark=parent.benchmark,
+        side=parent.side,
         confidence=min(0.75, max(0.35, parent.confidence * 0.9)),
         source_anomalies=list(parent.source_anomalies),
         source_opportunity_id=parent.source_opportunity_id or recommendation.source_opportunity_id,

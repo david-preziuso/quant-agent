@@ -97,7 +97,7 @@ def hypothesis_to_plan(
         entry_rules=EntryRules(
             conditions=list(hypothesis.signal_conditions),
             logic="AND",
-            side="LONG",
+            side=hypothesis.side,
         ),
         exit_rules=ExitRules(
             holding_period_days=int(spec.get("holding_period") or hypothesis.holding_period),

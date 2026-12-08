@@ -25,7 +25,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import BacktestResultRecord
 
 FDR_Q = 0.10
-SHARPE_BASIS = "active_vs_benchmark"
+SHARPE_BASIS = "hedged_vs_benchmark"
+# Earlier basis (strategy minus benchmark daily return). Used to estimate the
+# spread of Sharpes across trials only until enough hedged results exist.
+LEGACY_SHARPE_BASES = ("active_vs_benchmark",)
+MIN_SAME_BASIS_SHARPES = 10
 _EULER_GAMMA = 0.5772156649015329
 _N = NormalDist()
 
@@ -51,6 +55,7 @@ async def load_ledger(
         await session.execute(select(BacktestResultRecord.id, BacktestResultRecord.metrics))
     ).all()
     ledger = TestingLedger()
+    legacy: list[float] = []
     for rid, metrics in rows:
         if exclude_result_id is not None and rid == exclude_result_id:
             continue
@@ -58,12 +63,20 @@ async def load_ledger(
         p = m.get("independent_event_excess_pvalue")
         if isinstance(p, (int, float)) and math.isfinite(p):
             ledger.pvalues.append(float(p))
-        # Only Sharpes on the same basis (active vs benchmark) are comparable.
-        # Keyed on the basis, not the methodology version, so a version bump
-        # does not empty the comparison set and inflate the deflated Sharpe.
-        sr = m.get("sharpe_per_period") if m.get("sharpe_basis") == SHARPE_BASIS else None
-        if isinstance(sr, (int, float)) and math.isfinite(sr):
+        # Only Sharpes on the same basis are comparable. Keyed on the basis,
+        # not the methodology version, so a version bump does not empty the
+        # comparison set and inflate the deflated Sharpe.
+        sr = m.get("sharpe_per_period")
+        if not isinstance(sr, (int, float)) or not math.isfinite(sr):
+            continue
+        if m.get("sharpe_basis") == SHARPE_BASIS:
             ledger.sharpes_per_period.append(float(sr))
+        elif m.get("sharpe_basis") in LEGACY_SHARPE_BASES:
+            legacy.append(float(sr))
+    if len(ledger.sharpes_per_period) < MIN_SAME_BASIS_SHARPES:
+        # Too few hedged Sharpes to estimate their spread: include the earlier
+        # benchmark-relative ones rather than understate the selection penalty.
+        ledger.sharpes_per_period.extend(legacy)
     return ledger
 
 

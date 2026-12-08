@@ -23,25 +23,32 @@ logger = get_logger(__name__)
 
 
 def _return_distribution(equity_curve) -> dict:
-    """Per-period Sharpe, skew and kurtosis of *active* returns (for deflated Sharpe).
+    """Per-period Sharpe, skew and kurtosis of the idea's returns (for deflated Sharpe).
 
-    Active return = strategy daily return minus benchmark daily return, so a
-    portfolio that merely tracks the market gets a Sharpe near zero instead of
-    inheriting the market's own risk premium. Falls back to raw returns only
-    when no benchmark curve is available.
+    Preferred basis is the hedged curve: each position offset by the benchmark
+    over its own holding days, 0 when flat. A portfolio that merely tracks the
+    market then gets a Sharpe near zero, and idle days do not count as
+    underperformance. Falls back to strategy minus benchmark daily return, then
+    to raw returns, for curves without those series.
     """
     import numpy as np
 
     if not equity_curve or len(equity_curve) < 3:
         return {}
-    eq = np.array([p.equity for p in equity_curve], dtype=float)
-    r = eq[1:] / eq[:-1] - 1.0
+    hedged_vals = [getattr(p, "hedged_equity", None) for p in equity_curve]
     bench_vals = [getattr(p, "benchmark_equity", None) for p in equity_curve]
-    basis = "raw"
-    if all(isinstance(b, (int, float)) and b > 0 for b in bench_vals):
-        be = np.array(bench_vals, dtype=float)
-        r = r - (be[1:] / be[:-1] - 1.0)
-        basis = "active_vs_benchmark"
+    if all(isinstance(h, (int, float)) and h > 0 for h in hedged_vals):
+        he = np.array(hedged_vals, dtype=float)
+        r = he[1:] / he[:-1] - 1.0
+        basis = "hedged_vs_benchmark"
+    else:
+        eq = np.array([p.equity for p in equity_curve], dtype=float)
+        r = eq[1:] / eq[:-1] - 1.0
+        basis = "raw"
+        if all(isinstance(b, (int, float)) and b > 0 for b in bench_vals):
+            be = np.array(bench_vals, dtype=float)
+            r = r - (be[1:] / be[:-1] - 1.0)
+            basis = "active_vs_benchmark"
     r = r[np.isfinite(r)]
     if len(r) < 3:
         return {}

@@ -143,6 +143,7 @@ def build_experiment_spec(
             expand_universe=expand_universe,
             validation_stage=stage,
             prior_hypothesis_id=prior_hypothesis_id,
+            side=parent.side,
         ),
     }
 

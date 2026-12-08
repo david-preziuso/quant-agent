@@ -14,13 +14,17 @@ History:
       (where price data exists).
   4 - Sector-level tests include former members (sectors from Yahoo profiles);
       52-week-high, overnight-gap and sector-relative features available.
+  5 - Hedged grading: every position is paired with an equal and opposite SPY
+      position, so portfolio excess, drawdown and the deflated Sharpe measure
+      the idea rather than the market (flat days count as 0, not -SPY).
+      Short ideas are supported and graded as short stock / long SPY.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-METHODOLOGY_VERSION = 4
+METHODOLOGY_VERSION = 5
 
 
 def methodology_version(metrics: dict[str, Any] | None) -> int:

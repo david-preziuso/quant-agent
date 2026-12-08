@@ -84,6 +84,23 @@ def compute_performance_metrics(
     downside_std = downside_dev * math.sqrt(periods_per_year)
     sortino = _safe_div(mean_ret * periods_per_year, downside_std) if downside_std else 0.0
 
+    excess_return = total_return - benchmark_return
+    hedged_fields: dict[str, float | str | None] = {"excess_basis": "total_minus_benchmark"}
+    hedged_vals = [p.hedged_equity for p in equity_curve]
+    if all(v is not None for v in hedged_vals):
+        h = pd.Series(hedged_vals, index=eq.index, dtype=float)
+        h_ret = h.pct_change().dropna()
+        h_vol = float(h_ret.std(ddof=0) * math.sqrt(periods_per_year)) if len(h_ret) else 0.0
+        h_mean = float(h_ret.mean()) if len(h_ret) else 0.0
+        h_sharpe = _safe_div(h_mean * periods_per_year, h_vol) if h_vol else 0.0
+        excess_return = float(h.iloc[-1] / h.iloc[0] - 1.0) if h.iloc[0] else 0.0
+        hedged_fields = {
+            "excess_basis": "hedged",
+            "hedged_sharpe": h_sharpe if np.isfinite(h_sharpe) else 0.0,
+            "hedged_max_drawdown": max_drawdown(h),
+            "hedged_volatility": h_vol if np.isfinite(h_vol) else 0.0,
+        }
+
     trade_returns = [t.return_pct for t in trades]
     n_trades = len(trades)
     wins = sum(1 for r in trade_returns if r > 0)
@@ -101,7 +118,6 @@ def compute_performance_metrics(
         average_trade_return=average_trade_return if np.isfinite(average_trade_return) else 0.0,
         volatility=vol if np.isfinite(vol) else 0.0,
         benchmark_return=benchmark_return if np.isfinite(benchmark_return) else 0.0,
-        excess_return=(total_return - benchmark_return)
-        if np.isfinite(total_return - benchmark_return)
-        else 0.0,
+        excess_return=excess_return if np.isfinite(excess_return) else 0.0,
+        **hedged_fields,
     )
