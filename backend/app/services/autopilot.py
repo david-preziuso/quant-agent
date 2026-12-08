@@ -28,11 +28,17 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import BacktestResultRecord, HypothesisRecord, ResearchPlanRecord, ResearchRun
+from app.db.models import (
+    BacktestResultRecord,
+    EvaluationRecord,
+    HypothesisRecord,
+    ResearchPlanRecord,
+    ResearchRun,
+)
 from app.logging_config import get_logger
 from app.schemas.domain import ResearchRunState, ResearchTrigger, ResearchType, ValidationStage
 from app.services.methodology import METHODOLOGY_VERSION, methodology_version
@@ -82,7 +88,12 @@ async def preregistered_rules(session: AsyncSession) -> set[tuple]:
 
 
 async def select_stale_for_retest(session: AsyncSession, limit: int) -> list[dict[str, Any]]:
-    """Most promising results measured under an older methodology, not yet re-tested."""
+    """Most promising results measured under an older methodology, not yet re-tested.
+
+    Eligible: PROMISING or NEEDS_MORE_RESEARCH verdicts, plus results that were
+    backtested but never evaluated (a run that stopped before the critic), which
+    otherwise have no verdict to qualify them.
+    """
     if limit <= 0:
         return []
     # Re-tests already done under the current methodology.
@@ -101,7 +112,12 @@ async def select_stale_for_retest(session: AsyncSession, limit: int) -> list[dic
         await session.execute(
             select(HypothesisRecord, BacktestResultRecord.metrics)
             .join(BacktestResultRecord, BacktestResultRecord.hypothesis_id == HypothesisRecord.id)
-            .where(HypothesisRecord.status.in_(RETEST_STATUSES))
+            .where(
+                or_(
+                    HypothesisRecord.status.in_(RETEST_STATUSES),
+                    ~exists().where(EvaluationRecord.hypothesis_id == HypothesisRecord.id),
+                )
+            )
         )
     ).all()
     closed_rules = await preregistered_rules(session)
