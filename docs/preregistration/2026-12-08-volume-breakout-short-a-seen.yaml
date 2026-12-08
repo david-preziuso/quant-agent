@@ -1,0 +1,22 @@
+# Stage A of 2026-12-08-volume-breakout-short.md: re-measure on data already seen.
+# Run with: backend/scripts/run_preregistered.py <this file>
+name: volume-breakout-short-stage-a
+document: docs/preregistration/2026-12-08-volume-breakout-short.md
+backtest_start: 2011-12-10
+backtest_end: 2026-12-06   # backtester stops at the holdout start (2023-03-08)
+hypothesis:
+  title: Volume breakout short (volume z > +2.0, 1d > +2%; 10d)
+  type: VOLUME_CONFIRMED_MOMENTUM
+  statement: >-
+    Stocks whose volume is more than 2 standard deviations above their 30-day
+    average on a day they rise more than 2% underperform SPY over the next 10
+    trading days (short stock, beta-sized long SPY hedge).
+  conditions:
+    - {feature: VOLUME_ZSCORE_30D, operator: GT, value: 2.0}
+    - {feature: RETURN_1D, operator: GT, value: 0.02}
+  side: SHORT
+  holding_period: 10
+  transaction_cost_bps: 5.0
+  benchmark: SPY
+experiments:
+  - {label: "Stage A: S&P 500, discovery + validation windows", index: sp500}

@@ -37,11 +37,18 @@ from app.schemas.domain import (  # noqa: E402
     ResearchRunState,
     ResearchTrigger,
     SignalCondition,
+    ValidationStage,
 )
 from app.services.universe import get_sector_map  # noqa: E402
 
 
-def _universe(exp: dict, sectors: dict[str, str]) -> list[str]:
+def _universe(exp: dict, sectors: dict[str, str], end: date) -> list[str]:
+    if exp.get("index") == "sp500":
+        # Current members; the backtester adds former members (point-in-time).
+        from app.services.universe import get_membership
+
+        membership = get_membership()
+        return sorted(t for t in membership.intervals if membership.is_member(t, end))
     if exp.get("sectors"):
         keep = set(exp["sectors"])
         return sorted(t for t, s in sectors.items() if s in keep)
@@ -76,7 +83,10 @@ async def main(spec_path: Path) -> None:
 
         rows = []
         for exp in spec["experiments"]:
-            universe = _universe(exp, sectors)
+            exp_start = date.fromisoformat(str(exp.get("backtest_start", start)))
+            exp_end = date.fromisoformat(str(exp.get("backtest_end", end)))
+            stage = exp.get("validation_stage")
+            universe = _universe(exp, sectors, exp_end)
             h = Hypothesis(
                 title=f"{hyp['title']} — {exp['label']}",
                 hypothesis_statement=f"{hyp['statement']} Universe: {exp['label']}.",
@@ -87,6 +97,7 @@ async def main(spec_path: Path) -> None:
                 expected_behavior="Positive mean excess return vs benchmark (pre-registered).",
                 holding_period=int(hyp["holding_period"]),
                 benchmark=hyp.get("benchmark", "SPY"),
+                side=hyp.get("side", "LONG"),
                 confidence=0.5,
                 research_question=f"Does the rule replicate in: {exp['label']}?",
             )
@@ -103,10 +114,23 @@ async def main(spec_path: Path) -> None:
                     research_generation=0,
                 )
             )
-            plan = hypothesis_to_plan(h, as_of=end).model_copy(
+            window: dict = {}
+            if stage == "FINAL_HOLDOUT":
+                # The whole window IS the holdout: no further split, no cut.
+                window = {
+                    "validation_stage": ValidationStage.FINAL_HOLDOUT,
+                    "in_sample_end": exp_end,
+                    "out_of_sample_start": None,
+                    "period_exposure": {
+                        "finalHoldoutStart": exp_start.isoformat(),
+                        "finalHoldoutEnd": exp_end.isoformat(),
+                    },
+                }
+            plan = hypothesis_to_plan(h, as_of=exp_end).model_copy(
                 update={
-                    "backtest_start": start,
-                    "backtest_end": end,
+                    **window,
+                    "backtest_start": exp_start,
+                    "backtest_end": exp_end,
                     "experiment_mode": ExperimentMode.EVENT_STUDY,
                     "transaction_cost_bps": float(hyp.get("transaction_cost_bps", 5.0)),
                     "entry_rules": EntryRules(
@@ -143,6 +167,12 @@ async def main(spec_path: Path) -> None:
                 "ci": (m.event_excess_ci_low, m.event_excess_ci_high),
                 "p": m.independent_event_excess_pvalue,
                 "oos_mean": (m.out_of_sample_metrics or {}).get("event_mean_excess_return"),
+                "holdout_mean": (m.final_holdout_metrics or {}).get("event_mean_excess_return"),
+                "portfolio_hedged_excess": m.excess_return,
+                "hedged_sharpe": m.hedged_sharpe,
+                "hedged_max_drawdown": m.hedged_max_drawdown,
+                "mean_hedge_beta": m.mean_hedge_beta,
+                "net_excess_5bps": m.net_excess_return_5bps,
                 "coverage": pit.get("member_day_coverage"),
                 "status": evaluation.status.value,
             }
