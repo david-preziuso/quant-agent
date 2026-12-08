@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Filled in and installed by install_autopilot.sh. Runs one autopilot night
+     at the configured local time on weekdays; the script itself skips market
+     holidays and days that already ran. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.quantagent.autopilot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__BACKEND__/.venv/bin/python</string>
+    <string>__BACKEND__/scripts/autopilot.py</string>
+  </array>
+  <key>WorkingDirectory</key><string>__BACKEND__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>DATABASE_URL</key><string>__DATABASE_URL__</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>__HOUR__</integer><key>Minute</key><integer>__MINUTE__</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>__HOUR__</integer><key>Minute</key><integer>__MINUTE__</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>__HOUR__</integer><key>Minute</key><integer>__MINUTE__</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>__HOUR__</integer><key>Minute</key><integer>__MINUTE__</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>__HOUR__</integer><key>Minute</key><integer>__MINUTE__</integer></dict>
+  </array>
+  <key>StandardOutPath</key><string>__BACKEND__/exports/autopilot/launchd.out.log</string>
+  <key>StandardErrorPath</key><string>__BACKEND__/exports/autopilot/launchd.err.log</string>
+</dict>
+</plist>

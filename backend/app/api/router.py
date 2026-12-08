@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.routes import (
     anomalies,
+    experiments,
     health,
     hypotheses,
     market_bars,
@@ -24,3 +25,4 @@ api_router.include_router(reports.router)
 api_router.include_router(scheduler.router)
 api_router.include_router(research_queue.router)
 api_router.include_router(market_bars.router)
+api_router.include_router(experiments.router)
