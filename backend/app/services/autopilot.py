@@ -15,8 +15,9 @@ Guardrails:
 - a circuit breaker: after ``AUTOPILOT_MAX_CONSECUTIVE_FAILURES`` failed
   scheduled runs in a row it stops starting new ones until a run succeeds
   (start one manually, or run the CLI with --force);
-- it never evaluates a final holdout and never re-tests pre-registered
-  experiments (their decisions are fixed by their documents);
+- it never evaluates a final holdout and never re-tests a rule that has been
+  pre-registered, in any universe (its decision is fixed by its document; a
+  rule a pre-registration rejected stays rejected);
 - ``AUTOPILOT_ENABLED=false`` turns it off.
 """
 
@@ -60,6 +61,26 @@ async def recent_failure_streak(session: AsyncSession, window: int = 10) -> int:
     return streak
 
 
+def rule_key(payload: dict[str, Any] | None) -> tuple:
+    """The tested rule itself (entry conditions, side, holding period), ignoring universe."""
+    p = payload or {}
+    conditions = frozenset(
+        (c.get("feature"), c.get("operator"), c.get("value"), c.get("value_high"))
+        for c in p.get("signal_conditions") or []
+    )
+    return (p.get("side") or "LONG", p.get("holding_period"), conditions)
+
+
+async def preregistered_rules(session: AsyncSession) -> set[tuple]:
+    payloads = (await session.execute(select(HypothesisRecord.payload))).scalars()
+    return {
+        rule_key(p)
+        for p in payloads
+        if (p or {}).get("research_type") == ResearchType.PREREGISTERED.value
+        and (p or {}).get("signal_conditions")
+    }
+
+
 async def select_stale_for_retest(session: AsyncSession, limit: int) -> list[dict[str, Any]]:
     """Most promising results measured under an older methodology, not yet re-tested."""
     if limit <= 0:
@@ -83,9 +104,12 @@ async def select_stale_for_retest(session: AsyncSession, limit: int) -> list[dic
             .where(HypothesisRecord.status.in_(RETEST_STATUSES))
         )
     ).all()
+    closed_rules = await preregistered_rules(session)
     candidates = []
     for h, metrics in rows:
         if (h.payload or {}).get("research_type") in EXCLUDED_RESEARCH_TYPES:
+            continue
+        if rule_key(h.payload) in closed_rules:
             continue
         if str(h.id) in retested or methodology_version(metrics) >= METHODOLOGY_VERSION:
             continue

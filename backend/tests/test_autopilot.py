@@ -99,6 +99,36 @@ def test_stale_selection_ranks_filters_and_dedupes():
     assert capped == [b.id]
 
 
+def test_stale_selection_skips_rules_already_preregistered():
+    old = METHODOLOGY_VERSION - 1
+    laggard = [{"feature": "SECTOR_REL_RETURN_20D", "operator": "LT", "value": -0.1}]
+
+    def rule(conditions, **extra):
+        return {"signal_conditions": conditions, "holding_period": 20, **extra}
+
+    async def go():
+        engine, s = await _session()
+        run = _run()
+        s.add(run)
+        await s.flush()
+        # The pre-registered test of the rule, in a different universe.
+        await _add(s, run, "Laggard pooled", "NEEDS_MORE_RESEARCH", METHODOLOGY_VERSION,
+                   payload=rule(laggard, side="LONG", research_type="PREREGISTERED"))
+        # Older single-sector result of the same rule (no side stored = LONG).
+        await _add(s, run, "Laggard IT", "PROMISING", old, p=0.01, payload=rule(laggard))
+        # Same conditions, other side or holding period: a different rule.
+        short = await _add(s, run, "Laggard short", "PROMISING", old,
+                           payload=rule(laggard, side="SHORT"))
+        longer = await _add(s, run, "Laggard 40d", "PROMISING", old,
+                            payload={**rule(laggard), "holding_period": 40})
+        picked = await autopilot.select_stale_for_retest(s, limit=5)
+        await engine.dispose()
+        return {c["hypothesis"].id for c in picked}, {short.id, longer.id}
+
+    picked, expected = asyncio.run(go())
+    assert picked == expected
+
+
 def test_disabled_and_circuit_breaker_skip_before_running(monkeypatch):
     from app.config import get_settings
 
