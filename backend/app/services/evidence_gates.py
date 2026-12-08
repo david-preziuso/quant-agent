@@ -333,6 +333,10 @@ def evaluate_evidence_gates(
 
     # PORTFOLIO VIABILITY (descriptive path-level — allowed even when inference blocked)
     port_ex = metrics.excess_return
+    # Hedged: each position is paired with an offsetting benchmark position, so
+    # drawdown and excess reflect the idea, not the market's moves.
+    hedged = metrics.excess_basis == "hedged"
+    basis_txt = " (hedged vs benchmark)" if hedged else ""
     event_ex = mean_ex
     if raw_n <= 0:
         port = EvidenceGate(
@@ -345,7 +349,7 @@ def evaluate_evidence_gates(
             name="PORTFOLIO_VIABILITY",
             state=GateState.FAIL,
             detail=(
-                f"Signal event excess {event_ex:.2%} but portfolio excess {port_ex:.2%}."
+                f"Signal event excess {event_ex:.2%} but portfolio excess{basis_txt} {port_ex:.2%}."
             ),
             metrics={
                 "event_mean_excess_return": event_ex,
@@ -357,18 +361,18 @@ def evaluate_evidence_gates(
         port = EvidenceGate(
             name="PORTFOLIO_VIABILITY",
             state=GateState.FAIL,
-            detail=f"Portfolio excess {port_ex:.2%}.",
+            detail=f"Portfolio excess{basis_txt} {port_ex:.2%}.",
             metrics={"portfolio_excess_return": port_ex},
         )
         flags.append("NEGATIVE_EXCESS_RETURN")
-    elif metrics.max_drawdown < -0.25:
+    elif metrics.idea_max_drawdown < -0.25:
         port = EvidenceGate(
             name="PORTFOLIO_VIABILITY",
             state=GateState.PARTIAL,
-            detail=f"Positive portfolio excess but large drawdown {metrics.max_drawdown:.1%}.",
+            detail=f"Positive portfolio excess{basis_txt} but large drawdown {metrics.idea_max_drawdown:.1%}.",
             metrics={
                 "portfolio_excess_return": port_ex,
-                "max_drawdown": metrics.max_drawdown,
+                "max_drawdown": metrics.idea_max_drawdown,
             },
         )
         flags.append("LARGE_MAX_DRAWDOWN")
@@ -376,10 +380,10 @@ def evaluate_evidence_gates(
         port = EvidenceGate(
             name="PORTFOLIO_VIABILITY",
             state=GateState.PASS,
-            detail=f"Portfolio excess {port_ex:.2%}; drawdown {metrics.max_drawdown:.1%}.",
+            detail=f"Portfolio excess{basis_txt} {port_ex:.2%}; drawdown {metrics.idea_max_drawdown:.1%}.",
             metrics={
                 "portfolio_excess_return": port_ex,
-                "max_drawdown": metrics.max_drawdown,
+                "max_drawdown": metrics.idea_max_drawdown,
             },
         )
     gates.append(port)
@@ -643,7 +647,10 @@ def _multiple_testing_gate(
             gm["deflated_sharpe_probability"] = dsr
             if sr > 0 and dsr < 0.5:
                 flags.append("LOW_DEFLATED_SHARPE")
-    basis = " (excess over benchmark)" if metrics.sharpe_basis == "active_vs_benchmark" else ""
+    basis = {
+        "hedged_vs_benchmark": " (hedged vs benchmark)",
+        "active_vs_benchmark": " (excess over benchmark)",
+    }.get(metrics.sharpe_basis or "", "")
     dsr_txt = f" Deflated Sharpe probability{basis} {dsr:.0%}." if dsr is not None else ""
 
     if p is None:

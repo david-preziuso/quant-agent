@@ -24,9 +24,9 @@ def signal_vs_strategy_assessment(metrics: PerformanceMetrics) -> dict[str, str 
             "benchmark-beating portfolio performance."
         )
         # Only surface causes supported by metrics
-        if metrics.n_trades >= 50 and metrics.sharpe < 0.3:
+        if metrics.n_trades >= 50 and metrics.idea_sharpe < 0.3:
             causes.append("high turnover / weak compounding (elevated trade count, poor Sharpe)")
-        if metrics.max_drawdown < -0.2:
+        if metrics.idea_max_drawdown < -0.2:
             causes.append("large drawdown")
         if (metrics.estimated_transaction_cost_5bps or 0) > abs(event_ex):
             causes.append("transaction costs dominate event edge")

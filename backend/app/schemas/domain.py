@@ -300,6 +300,8 @@ class Hypothesis(BaseModel):
     expected_behavior: str
     holding_period: int = Field(ge=1, le=252, description="Trading days")
     benchmark: str = "SPY"
+    # SHORT: profit if the stock underperforms; graded as short stock / long SPY.
+    side: Literal["LONG", "SHORT"] = "LONG"
     confidence: float = Field(ge=0, le=1)
     source_anomalies: list[UUID] = Field(default_factory=list)
     source_opportunity_id: UUID | None = None
@@ -364,8 +366,15 @@ class PerformanceMetrics(BaseModel):
     volatility: float
     # Portfolio equity-curve buy-and-hold benchmark return (continuous holding).
     benchmark_return: float
-    # Portfolio total_return - benchmark_return (equity-curve comparison).
+    # Portfolio return in excess of the benchmark. With a hedged curve this is
+    # the hedged portfolio's total return (each position offset by SPY over its
+    # own holding days, 0 when flat); otherwise total_return - benchmark_return.
     excess_return: float
+    # "hedged" or "total_minus_benchmark" (legacy, unhedged).
+    excess_basis: str | None = None
+    hedged_sharpe: float | None = None
+    hedged_max_drawdown: float | None = None
+    hedged_volatility: float | None = None
     # Event-matched (signal holding-period) aggregates — distinct from portfolio excess.
     event_count: int | None = None
     unique_assets: int | None = None
@@ -432,6 +441,16 @@ class PerformanceMetrics(BaseModel):
     methodology_version: int | None = None
     model_config = {"extra": "allow"}
 
+    @property
+    def idea_max_drawdown(self) -> float:
+        """Drawdown of the idea itself: hedged against the benchmark when available."""
+        return self.hedged_max_drawdown if self.hedged_max_drawdown is not None else self.max_drawdown
+
+    @property
+    def idea_sharpe(self) -> float:
+        """Sharpe of the idea itself: hedged against the benchmark when available."""
+        return self.hedged_sharpe if self.hedged_sharpe is not None else self.sharpe
+
 
 class TradeRecord(BaseModel):
     symbol: str
@@ -455,6 +474,9 @@ class EquityPoint(BaseModel):
     date: date
     equity: float
     benchmark_equity: float
+    # Same portfolio with each position offset by an equal and opposite
+    # benchmark position; None for curves built without a benchmark.
+    hedged_equity: float | None = None
 
 
 class BacktestResult(BaseModel):
