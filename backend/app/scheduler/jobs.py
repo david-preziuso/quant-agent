@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
@@ -11,6 +12,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import and_, select
 
+from app.agents.orchestration.activity import update_run_state
 from app.config import get_settings
 from app.db.models import ResearchRun
 from app.db.session import AsyncSessionLocal
@@ -101,66 +103,70 @@ async def has_active_or_today_scheduled_run(*, include_today: bool = True) -> bo
         return scheduled_today is not None
 
 
-async def run_scheduled_research_cycle(*, force: bool = False) -> UUID | None:
-    """Run one scheduled research cycle; returns its run id (None if skipped).
+@dataclass
+class CycleOutcome:
+    """Result of one scheduled cycle: a run id, or why none ran / why it failed."""
+
+    run_id: UUID | None = None
+    skip_reason: str | None = None
+    error: str | None = None
+
+
+def record_skip(reason: str) -> CycleOutcome:
+    _LAST_EXECUTION["last_skip_reason"] = reason
+    logger.info("scheduled_cycle_skipped", reason=reason)
+    return CycleOutcome(skip_reason=reason)
+
+
+async def run_scheduled_research_cycle(*, force: bool = False) -> CycleOutcome:
+    """Run one scheduled research cycle.
 
     ``force`` skips the trading-day and once-a-day guards (never the
-    concurrent-run guard).
+    concurrent-run guard). A crashed run is recorded as FAILED (so the
+    autopilot circuit breaker sees it) and reported in the outcome.
     """
     today = local_today()
-
     if not force and not is_nyse_trading_day(today):
-        _LAST_EXECUTION["last_skip_reason"] = f"not_a_trading_day:{today.isoformat()}"
-        logger.info("scheduled_cycle_skipped", reason="not_a_trading_day", date=today.isoformat())
-        return None
-
+        return record_skip(f"not_a_trading_day:{today.isoformat()}")
     if await has_active_or_today_scheduled_run(include_today=not force):
-        _LAST_EXECUTION["last_skip_reason"] = "active_or_already_ran_today"
-        logger.info("scheduled_cycle_skipped", reason="active_or_already_ran_today")
-        return None
+        return record_skip("active_or_already_ran_today")
 
     _LAST_EXECUTION["last_skip_reason"] = None
+    run_id: UUID | None = None
     async with AsyncSessionLocal() as session:
         try:
             request = CreateResearchRunRequest(trigger=ResearchTrigger.SCHEDULED)
             run = await svc.create_research_run(session, request)
             await session.commit()
-            _LAST_EXECUTION["last_run_id"] = str(run.id)
-            _LAST_EXECUTION["last_run_status"] = run.state
-            _LAST_EXECUTION["last_run_time"] = datetime.now(_schedule_tz()).isoformat()
-            logger.info("scheduled_cycle_started", research_run_id=str(run.id))
-            await svc.execute_research_run(session, run.id)
+            run_id = run.id
+            _record_run(run_id, run.state)
+            logger.info("scheduled_cycle_started", research_run_id=str(run_id))
+            await svc.execute_research_run(session, run_id)
             await session.commit()
             await session.refresh(run)
-            _LAST_EXECUTION["last_run_status"] = run.state
-            _LAST_EXECUTION["last_run_time"] = datetime.now(_schedule_tz()).isoformat()
-            logger.info("scheduled_cycle_completed", research_run_id=str(run.id))
-            return run.id
-        except Exception:
+            _record_run(run_id, run.state)
+            logger.info("scheduled_cycle_completed", research_run_id=str(run_id))
+            return CycleOutcome(run_id=run_id)
+        except Exception as exc:  # noqa: BLE001 — recorded and reported to the caller
             await session.rollback()
-            await _mark_failed(_LAST_EXECUTION.get("last_run_id"))
-            _LAST_EXECUTION["last_run_status"] = "FAILED"
-            _LAST_EXECUTION["last_run_time"] = datetime.now(_schedule_tz()).isoformat()
+            error = f"{type(exc).__name__}: {exc}"
+            if run_id is not None:
+                await session.refresh(run)
+                if run.state != ResearchRunState.COMPLETED.value:
+                    await update_run_state(
+                        session, run_id, ResearchRunState.FAILED, error=error, completed=True
+                    )
+                    await session.commit()
+            _record_run(run_id, "FAILED")
             logger.exception("scheduled_cycle_failed")
-            raise
+            return CycleOutcome(run_id=run_id, error=error)
 
 
-async def _mark_failed(run_id: str | None) -> None:
-    """Record a crashed run as FAILED so the autopilot circuit breaker sees it."""
-    if not run_id:
-        return
-    async with AsyncSessionLocal() as session:
-        run = await session.get(ResearchRun, UUID(run_id))
-        if run is not None and run.state != ResearchRunState.COMPLETED.value:
-            run.state = ResearchRunState.FAILED.value
-            run.completed_at = datetime.now(timezone.utc)
-            await session.commit()
-
-
-async def run_autopilot_job() -> None:
-    from app.services.autopilot import run_autopilot_cycle
-
-    await run_autopilot_cycle()
+def _record_run(run_id: UUID | None, status: str) -> None:
+    if run_id is not None:
+        _LAST_EXECUTION["last_run_id"] = str(run_id)
+    _LAST_EXECUTION["last_run_status"] = status
+    _LAST_EXECUTION["last_run_time"] = datetime.now(_schedule_tz()).isoformat()
 
 
 def get_scheduler_status() -> dict[str, Any]:
@@ -203,8 +209,10 @@ def start_scheduler() -> AsyncIOScheduler | None:
 
     tz = ZoneInfo(settings.research_schedule_timezone)
     scheduler = AsyncIOScheduler(timezone=tz)
+    from app.services.autopilot import run_autopilot_cycle
+
     scheduler.add_job(
-        run_autopilot_job,
+        run_autopilot_cycle,
         trigger=CronTrigger(
             hour=settings.research_schedule_hour,
             minute=settings.research_schedule_minute,

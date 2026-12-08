@@ -30,18 +30,34 @@ def _day_index(index) -> pd.DatetimeIndex:
     return pd.DatetimeIndex(pd.to_datetime(index)).normalize()
 
 
-def rolling_beta(stock_close: pd.Series, bench_close: pd.Series) -> np.ndarray:
+def hedge_return(side: str, bench_ret: float, beta: float | None) -> float:
+    """Return of the benchmark hedge paired with a position, per unit of position.
+
+    Long stock is hedged short the benchmark, short stock long the benchmark,
+    each sized by ``beta`` (None = DEFAULT_BETA, dollar for dollar).
+    """
+    b = DEFAULT_BETA if beta is None else beta
+    return -b * bench_ret if side == "LONG" else b * bench_ret
+
+
+def prepare_benchmark(bench_close: pd.Series) -> pd.Series:
+    """Benchmark closes keyed by normalized day, duplicates dropped (do once)."""
+    bench = pd.Series(np.asarray(bench_close, dtype=float), index=_day_index(bench_close.index))
+    return bench[~bench.index.duplicated(keep="last")]
+
+
+def rolling_beta(
+    stock_close: pd.Series, bench_close: pd.Series, *, prepared: bool = False
+) -> np.ndarray:
     """Adjusted beta known at each of the stock's dates (aligned to its index).
 
-    Dates without enough history get DEFAULT_BETA.
+    Dates without enough history get DEFAULT_BETA. Pass ``prepared=True`` with
+    the output of ``prepare_benchmark`` to skip re-preparing it per stock.
     """
     if stock_close is None or len(stock_close) == 0:
         return np.array([], dtype=float)
     days = _day_index(stock_close.index)
-    bench = pd.Series(
-        np.asarray(bench_close, dtype=float), index=_day_index(bench_close.index)
-    )
-    bench = bench[~bench.index.duplicated(keep="last")]
+    bench = bench_close if prepared else prepare_benchmark(bench_close)
     sc = np.asarray(stock_close, dtype=float)
     bc = bench.reindex(days).to_numpy(dtype=float)
     rs = np.full(len(sc), np.nan)
@@ -96,11 +112,10 @@ def betas_for(frame: pd.DataFrame, bench_close: pd.Series | None) -> np.ndarray 
 def add_beta_column(
     bars: dict[str, pd.DataFrame], bench_close: pd.Series | None
 ) -> dict[str, pd.DataFrame]:
+    """Add the beta column to each frame in place (frames owned by the caller)."""
     if bench_close is None or len(bench_close) == 0:
         return bars
-    out = {}
-    for sym, f in bars.items():
-        g = f.copy()
-        g[BETA_COLUMN] = rolling_beta(g["close"], bench_close)
-        out[sym] = g
-    return out
+    bench = prepare_benchmark(bench_close)
+    for f in bars.values():
+        f[BETA_COLUMN] = rolling_beta(f["close"], bench, prepared=True)
+    return bars

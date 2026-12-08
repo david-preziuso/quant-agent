@@ -9,6 +9,7 @@ evidence for an idea changed as the methodology improved.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 from sqlalchemy import select
@@ -21,9 +22,15 @@ from app.db.models import (
     ResearchPlanRecord,
     ResearchRun,
 )
+from app.schemas.domain import ResearchType
 from app.services.methodology import METHODOLOGY_VERSION, methodology_version
 
 _RETEST_PREFIX = re.compile(r"^Re-test \(methodology \d+\):\s*")
+
+
+def retest_title(title: str, version: int) -> str:
+    """Title of a re-test record; ``idea_key`` maps it back to the original idea."""
+    return f"Re-test (methodology {version}): {title}"[:512]
 
 
 def idea_key(title: str) -> str:
@@ -37,13 +44,13 @@ def _num(x: Any) -> float | None:
 
 def _research_type(payload: dict, parent_id: Any, run_meta: dict) -> str:
     rt = payload.get("research_type")
-    if rt in {"PREREGISTERED", "RETEST"}:
+    if rt in {ResearchType.PREREGISTERED, ResearchType.RETEST}:
         return rt
     if run_meta.get("preregistration"):
-        return "PREREGISTERED"
-    if rt == "FOLLOW_UP" or parent_id is not None:
-        return "FOLLOW_UP"
-    return "NEW"
+        return ResearchType.PREREGISTERED.value
+    if rt == ResearchType.FOLLOW_UP or parent_id is not None:
+        return ResearchType.FOLLOW_UP.value
+    return ResearchType.NEW.value
 
 
 def build_row(
@@ -56,7 +63,7 @@ def build_row(
     payload = h.payload or {}
     run_meta = (run.metadata_ if run else None) or {}
     gates = evaluation.get("evidence_gates") or []
-    mt = next((g for g in gates if g.get("name") == "MULTIPLE_TESTING"), {})
+    mt = next((g for g in gates if g.get("name") == "MULTIPLE_TESTING"), {}).get("metrics") or {}
     exposure = metrics.get("period_exposure") or {}
     holdout = metrics.get("final_holdout_metrics")
     if plan.get("validation_stage") == "FINAL_HOLDOUT" or holdout:
@@ -94,8 +101,8 @@ def build_row(
             (metrics.get("out_of_sample_metrics") or {}).get("event_mean_excess_return")
         ),
         "portfolio_excess": _num(metrics.get("excess_return")),
-        "deflated_sharpe": _num((mt.get("metrics") or {}).get("deflated_sharpe_probability")),
-        "bh_adjusted_p": _num((mt.get("metrics") or {}).get("bh_adjusted_pvalue")),
+        "deflated_sharpe": _num(mt.get("deflated_sharpe_probability")),
+        "bh_adjusted_p": _num(mt.get("bh_adjusted_pvalue")),
         "holdout_status": holdout_status,
         "holdout_mean_excess": _num((holdout or {}).get("event_mean_excess_return")),
         "validation_score": evaluation.get("validation_score"),
@@ -140,11 +147,7 @@ async def list_experiments(session: AsyncSession, limit: int = 1000) -> dict[str
             src["retested_by"].append(r["hypothesis_id"])
 
     def count(key: str) -> dict[str, int]:
-        c: dict[str, int] = {}
-        for r in out:
-            k = str(r[key])
-            c[k] = c.get(k, 0) + 1
-        return dict(sorted(c.items()))
+        return dict(sorted(Counter(str(r[key]) for r in out).items()))
 
     return {
         "current_methodology_version": METHODOLOGY_VERSION,
