@@ -71,6 +71,9 @@ _FEATURE_TEXT = {
     FeatureName.VOLATILITY_20D: "20-day annualised volatility",
     FeatureName.VOLUME_ZSCORE_30D: "volume z-score vs 30-day average",
     FeatureName.PRICE_VS_SMA_20: "distance from 20-day moving average",
+    FeatureName.DIST_52W_HIGH: "distance from 52-week high",
+    FeatureName.GAP_OPEN: "overnight gap at the open",
+    FeatureName.SECTOR_REL_RETURN_20D: "20-day return relative to its sector",
 }
 _PCT_FEATURES = {
     FeatureName.RETURN_1D,
@@ -78,6 +81,9 @@ _PCT_FEATURES = {
     FeatureName.RETURN_20D,
     FeatureName.VOLATILITY_20D,
     FeatureName.PRICE_VS_SMA_20,
+    FeatureName.DIST_52W_HIGH,
+    FeatureName.GAP_OPEN,
+    FeatureName.SECTOR_REL_RETURN_20D,
 }
 
 
@@ -92,6 +98,8 @@ class Family:
     horizons: tuple[int, ...]
     # Anomaly types this family is a natural reading of.
     affinity: frozenset[AnomalyType]
+    # Where the rule can be tested (cross-sectional features need peers).
+    scopes: tuple[str, ...] = ("single", "sector", "market")
 
 
 FAMILIES: tuple[Family, ...] = (
@@ -195,6 +203,62 @@ FAMILIES: tuple[Family, ...] = (
     ),
 )
 
+CROSS_SECTIONAL = ("sector", "market")
+
+FAMILIES = FAMILIES + (
+    Family(
+        "near_52w_high", "Near 52-week high",
+        "investors anchor on the 52-week high and under-react to news that pushes "
+        "a stock toward it",
+        HypothesisType.MOMENTUM,
+        ((FeatureName.DIST_52W_HIGH, GT, (-0.02, -0.05)),),
+        (10, 20, 40), frozenset(_MOM),
+    ),
+    Family(
+        "52w_high_breakout", "52-week-high breakout on volume",
+        "a new high on heavy volume signals information the market is still absorbing",
+        HypothesisType.VOLUME_CONFIRMED_MOMENTUM,
+        (
+            (FeatureName.DIST_52W_HIGH, GT, (-0.005,)),
+            (FeatureName.VOLUME_ZSCORE_30D, GT, (1.5, 2.5)),
+        ),
+        (10, 20), frozenset(_HIGH_VOL | _MOM),
+    ),
+    Family(
+        "sector_leader", "Sector leader",
+        "stock-specific strength beyond the sector's move reflects firm news that "
+        "is incorporated gradually",
+        HypothesisType.MOMENTUM,
+        ((FeatureName.SECTOR_REL_RETURN_20D, GT, (0.05, 0.10)),),
+        (10, 20), frozenset(_MOM), CROSS_SECTIONAL,
+    ),
+    Family(
+        "sector_laggard_reversal", "Sector laggard reversal",
+        "stocks that sharply lag their sector without sector-wide news tend to "
+        "catch up",
+        HypothesisType.MEAN_REVERSION,
+        ((FeatureName.SECTOR_REL_RETURN_20D, LT, (-0.05, -0.10)),),
+        (5, 10, 20), frozenset(_SHOCK), CROSS_SECTIONAL,
+    ),
+    Family(
+        "gap_down_reversal", "Gap-down reversal",
+        "overnight gaps down often overshoot as orders pile up before the open",
+        HypothesisType.MEAN_REVERSION,
+        ((FeatureName.GAP_OPEN, LT, (-0.02, -0.04)),),
+        (2, 5), frozenset(_SHOCK),
+    ),
+    Family(
+        "gap_up_continuation", "Gap-up continuation on volume",
+        "large overnight gaps up on heavy volume usually follow real news and drift further",
+        HypothesisType.VOLUME_CONFIRMED_MOMENTUM,
+        (
+            (FeatureName.GAP_OPEN, GT, (0.02, 0.04)),
+            (FeatureName.VOLUME_ZSCORE_30D, GT, (1.0,)),
+        ),
+        (5, 10), frozenset(_HIGH_VOL | _MOM),
+    ),
+)
+
 SCOPES = ("single", "sector", "market")
 
 
@@ -282,6 +346,9 @@ def _short(conds: list[SignalCondition]) -> str:
         FeatureName.VOLATILITY_20D: "vol",
         FeatureName.VOLUME_ZSCORE_30D: "volume z",
         FeatureName.PRICE_VS_SMA_20: "vs SMA20",
+        FeatureName.DIST_52W_HIGH: "vs 52w high",
+        FeatureName.GAP_OPEN: "gap",
+        FeatureName.SECTOR_REL_RETURN_20D: "20d vs sector",
     }
     return ", ".join(
         f"{abbrev[c.feature]} {'>' if c.operator == GT else '<'} {_fmt(c.feature, c.value)}"
@@ -342,6 +409,8 @@ def build_candidates(seed: Seed, sectors: dict[str, str]) -> list[Candidate]:
             if rel is None:
                 continue
             for horizon, (scope, universe, scope_label) in product(fam.horizons, scopes):
+                if scope not in fam.scopes:
+                    continue
                 where = (
                     f"{seed.symbol}"
                     if scope == "single"

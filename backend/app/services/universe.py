@@ -43,9 +43,18 @@ def _load(config_path: Path, mtime: float) -> dict[str, Any]:
     if not symbols:
         raise ValueError("universe config must contain 'symbols' and/or a 'members_file'")
     data["symbols"] = symbols
-    data["sectors"] = {
-        str(m["symbol"]).upper(): str(m.get("sector") or "") for m in members if m.get("sector")
-    }
+    sectors: dict[str, str] = {}
+    if data.get("former_sectors_file"):
+        fpath = config_path.parent / str(data["former_sectors_file"])
+        if fpath.exists():
+            with fpath.open() as f:
+                fdoc = yaml.safe_load(f) or {}
+            sectors.update({str(k).upper(): str(v) for k, v in (fdoc.get("sectors") or {}).items()})
+    # Current members' GICS sectors take precedence.
+    sectors.update(
+        {str(m["symbol"]).upper(): str(m.get("sector") or "") for m in members if m.get("sector")}
+    )
+    data["sectors"] = sectors
     return data
 
 

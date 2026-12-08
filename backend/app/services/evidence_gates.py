@@ -668,7 +668,14 @@ def _multiple_testing_gate(
             ),
             metrics=gm,
         )
-    if p < 0.05:
+    if significant:
+        # Survives FDR, but the effect is not positive.
+        why = (
+            f"Statistically distinguishable from zero after adjusting for {m} experiments "
+            f"(p={p:.4f}, adjusted {adj_p:.3f}), but the effect is negative: the rule "
+            "underperforms the benchmark."
+        )
+    elif p < 0.05:
         flags.append("NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING")
         why = (
             f"p={p:.4f} looks significant alone, but adjusted for {m} experiments it is "

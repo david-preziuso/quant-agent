@@ -23,9 +23,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import BacktestResultRecord
-from app.services.methodology import is_current
 
 FDR_Q = 0.10
+SHARPE_BASIS = "active_vs_benchmark"
 _EULER_GAMMA = 0.5772156649015329
 _N = NormalDist()
 
@@ -58,8 +58,10 @@ async def load_ledger(
         p = m.get("independent_event_excess_pvalue")
         if isinstance(p, (int, float)) and math.isfinite(p):
             ledger.pvalues.append(float(p))
-        # Only current-methodology Sharpes share a basis (active vs benchmark).
-        sr = m.get("sharpe_per_period") if is_current(m) else None
+        # Only Sharpes on the same basis (active vs benchmark) are comparable.
+        # Keyed on the basis, not the methodology version, so a version bump
+        # does not empty the comparison set and inflate the deflated Sharpe.
+        sr = m.get("sharpe_per_period") if m.get("sharpe_basis") == SHARPE_BASIS else None
         if isinstance(sr, (int, float)) and math.isfinite(sr):
             ledger.sharpes_per_period.append(float(sr))
     return ledger
