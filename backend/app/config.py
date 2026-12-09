@@ -80,6 +80,13 @@ class Settings(BaseSettings):
     autopilot_retests_per_night: int = Field(
         default=3, ge=0, le=20, validation_alias=AliasChoices("AUTOPILOT_RETESTS_PER_NIGHT")
     )
+    # The idea generator only proposes holds at least this long. Short-hold
+    # price rules in S&P 500 names were tested heavily and found little that
+    # survived (mostly the 2020 rebound); slower signals trade less and so
+    # survive realistic costs. Lower it to bring the fast families back.
+    idea_min_holding_days: int = Field(
+        default=20, ge=1, le=60, validation_alias=AliasChoices("IDEA_MIN_HOLDING_DAYS")
+    )
     autopilot_max_consecutive_failures: int = Field(
         default=3, ge=1, le=20,
         validation_alias=AliasChoices("AUTOPILOT_MAX_CONSECUTIVE_FAILURES"),

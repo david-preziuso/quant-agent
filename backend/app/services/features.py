@@ -19,6 +19,7 @@ FEATURE_COLUMNS = (
     "volume_zscore_30d",
     "dist_52w_high",
     "gap_open",
+    "momentum_12_1",
 )
 
 # Trading days in the 52-week window; min periods keep the feature defined
@@ -62,6 +63,9 @@ def enrich_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
         out["gap_open"] = out["open"].astype(float) / close.shift(1) - 1.0
     else:
         out["gap_open"] = np.nan
+
+    # 12-1 momentum: undefined until a full year of history exists.
+    out["momentum_12_1"] = close.shift(21) / close.shift(252) - 1.0
 
     return out
 

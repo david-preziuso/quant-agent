@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import numpy as np
+import pandas as pd
+
 from app.schemas.domain import PerformanceMetrics, TradeRecord
 
 
@@ -24,6 +27,42 @@ def daily_borrow_frac(side: str) -> float:
 def borrow_cost_frac(side: str, holding_days: int) -> float:
     """Total borrow cost of a position held ``holding_days`` trading days."""
     return daily_borrow_frac(side) * max(int(holding_days), 1)
+
+
+# --- Realistic per-trade costs (methodology v7) ------------------------------
+#
+# Daily bars carry no quotes, and range-based spread estimators (Corwin-Schultz,
+# Abdi-Ranaldo) are mostly noise for S&P 500 names (half the estimates are 0,
+# the rest 30-50 bps, unrelated to liquidity). So the half-spread is modelled
+# from volatility and dollar volume, in the spirit of Kyle & Obizhaeva's
+# invariance (spread ~ (sigma^2 / dollar volume)^(1/3)), with the coefficient
+# set so typical S&P 500 names get 1.5-3.5 bps, close to their quoted spreads.
+# Market impact is the square-root law for a fixed trade size. Both use only
+# the 20 trading days up to the signal day.
+COST_MODEL_FLAT = "FLAT"
+COST_MODEL_REALISTIC = "REALISTIC"
+ASSUMED_TRADE_NOTIONAL_USD = 1_000_000.0
+SPREAD_COEF = 2.2
+IMPACT_COEF = 0.5
+COST_WINDOW = 20
+
+
+def cost_per_side_frac(frame: pd.DataFrame, floor_bps: float) -> np.ndarray:
+    """Modelled cost of one side of a trade entered after each row's close.
+
+    half-spread + impact, never below ``floor_bps``; the floor alone where
+    volume or volatility is unknown.
+    """
+    close = pd.to_numeric(frame["close"], errors="coerce").astype(float)
+    volume = pd.to_numeric(frame["volume"], errors="coerce").astype(float)
+    sigma = close.pct_change().rolling(COST_WINDOW, min_periods=10).std()
+    dollar_volume = (close * volume).rolling(COST_WINDOW, min_periods=10).mean()
+    dollar_volume = dollar_volume.where(dollar_volume > 0)
+    half_spread = SPREAD_COEF * (sigma**2 / dollar_volume) ** (1.0 / 3.0)
+    impact = IMPACT_COEF * sigma * np.sqrt(ASSUMED_TRADE_NOTIONAL_USD / dollar_volume)
+    modelled = (half_spread + impact).to_numpy(dtype=float)
+    floor = floor_bps / 10_000.0
+    return np.where(np.isfinite(modelled), np.maximum(modelled, floor), floor)
 
 
 def estimate_round_trip_cost_frac(n_trades: int, bps_per_side: float) -> float:

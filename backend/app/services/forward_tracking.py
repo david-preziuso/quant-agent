@@ -40,8 +40,8 @@ OPEN, CLOSED = "OPEN", "CLOSED"
 # a data correction). Kept for the record, never scored.
 WITHDRAWN = "WITHDRAWN"
 # Calendar days of history before the tracking start: enough for 50-day
-# features, the 200-day regime filter and the rolling hedge beta.
-WARMUP_CALENDAR_DAYS = 330
+# features, 12-1 momentum, the 200-day regime filter and the hedge beta.
+WARMUP_CALENDAR_DAYS = 400
 
 
 class UniverseSpec(BaseModel):
@@ -74,6 +74,7 @@ class ForwardSpec(BaseModel):
     side: Literal["LONG", "SHORT"] = "LONG"
     holding_period: int = Field(ge=1, le=252)
     transaction_cost_bps: float = 5.0
+    cost_model: Literal["FLAT", "REALISTIC"] = "REALISTIC"
     benchmark: str = "SPY"
     universe: UniverseSpec
     tracking_start: date
@@ -138,6 +139,7 @@ def observe_symbol(
         spec.entry_rules,
         horizons=[hold],
         transaction_cost_bps=spec.transaction_cost_bps,
+        cost_model=spec.cost_model,
         backtest_start=spec.tracking_start,
         benchmark_frame=benchmark_frame,
         benchmark_index=benchmark_index,

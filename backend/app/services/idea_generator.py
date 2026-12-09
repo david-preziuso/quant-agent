@@ -19,8 +19,12 @@ duplicates. This generator instead:
    the best — so the system explores untested ideas first instead of
    resubmitting what it has already tried.
 
-All rules are LONG-only and signed (e.g. "5-day return below -8%"), so the
-backtested direction always matches the idea's story.
+Rules are signed (e.g. "5-day return below -8%"), so the backtested
+direction always matches the idea's story; SHORT families say so explicitly.
+
+Only holds of at least ``settings.idea_min_holding_days`` (default 20) are
+proposed: the program has moved from short-hold price rules to slower
+signals (momentum, 52-week highs, low volatility) held 20-60 days.
 """
 
 from __future__ import annotations
@@ -77,6 +81,7 @@ _FEATURE_TEXT = {
     FeatureName.DIST_52W_HIGH: "distance from 52-week high",
     FeatureName.GAP_OPEN: "overnight gap at the open",
     FeatureName.SECTOR_REL_RETURN_20D: "20-day return relative to its sector",
+    FeatureName.MOMENTUM_12_1: "12-1 month return",
 }
 _PCT_FEATURES = {
     FeatureName.RETURN_1D,
@@ -87,6 +92,7 @@ _PCT_FEATURES = {
     FeatureName.DIST_52W_HIGH,
     FeatureName.GAP_OPEN,
     FeatureName.SECTOR_REL_RETURN_20D,
+    FeatureName.MOMENTUM_12_1,
 }
 
 
@@ -217,7 +223,7 @@ FAMILIES = FAMILIES + (
         "a stock toward it",
         HypothesisType.MOMENTUM,
         ((FeatureName.DIST_52W_HIGH, GT, (-0.02, -0.05)),),
-        (10, 20, 40), frozenset(_MOM),
+        (20, 40, 60), frozenset(_MOM), CROSS_SECTIONAL,
     ),
     Family(
         "52w_high_breakout", "52-week-high breakout on volume",
@@ -261,6 +267,54 @@ FAMILIES = FAMILIES + (
             (FeatureName.VOLUME_ZSCORE_30D, GT, (1.0,)),
         ),
         (5, 10), frozenset(_HIGH_VOL | _MOM),
+    ),
+    # Slow signals: documented, persistent cross-sectional effects, held 20-60
+    # days. They trade rarely, so they survive realistic costs.
+    Family(
+        "momentum_12_1", "12-1 month momentum",
+        "investors under-react to gradual news, so last year's winners (skipping "
+        "the most recent month, which tends to reverse) keep outperforming",
+        HypothesisType.MOMENTUM,
+        ((FeatureName.MOMENTUM_12_1, GT, (0.20, 0.40)),),
+        (20, 40, 60), frozenset(_MOM), CROSS_SECTIONAL,
+    ),
+    Family(
+        "momentum_near_high", "Momentum near 52-week high",
+        "winners still trading near their 52-week high have the strongest "
+        "under-reaction: investors anchor on the high and hesitate to buy through it",
+        HypothesisType.MOMENTUM,
+        (
+            (FeatureName.MOMENTUM_12_1, GT, (0.15, 0.30)),
+            (FeatureName.DIST_52W_HIGH, GT, (-0.05,)),
+        ),
+        (20, 40, 60), frozenset(_MOM), CROSS_SECTIONAL,
+    ),
+    Family(
+        "low_volatility", "Low volatility",
+        "investors overpay for exciting, volatile stocks, leaving calm ones "
+        "under-priced (the low-volatility anomaly)",
+        HypothesisType.MOMENTUM,
+        ((FeatureName.VOLATILITY_20D, LT, (0.15, 0.20)),),
+        (20, 40, 60), frozenset({*_MOM, *_LOW_VOL}), CROSS_SECTIONAL,
+    ),
+    Family(
+        "low_vol_momentum", "Calm winners",
+        "steady winners combine two persistent effects and avoid the crash risk "
+        "of volatile momentum stocks",
+        HypothesisType.MOMENTUM,
+        (
+            (FeatureName.MOMENTUM_12_1, GT, (0.15, 0.25)),
+            (FeatureName.VOLATILITY_20D, LT, (0.20, 0.25)),
+        ),
+        (20, 40, 60), frozenset(_MOM), CROSS_SECTIONAL,
+    ),
+    Family(
+        "long_term_loser", "Long-term loser",
+        "last year's big losers (skipping the last month) keep lagging as bad news "
+        "is absorbed slowly; the short side of momentum",
+        HypothesisType.MOMENTUM,
+        ((FeatureName.MOMENTUM_12_1, LT, (-0.25, -0.40)),),
+        (20, 40), frozenset(_SHOCK), CROSS_SECTIONAL, side="SHORT",
     ),
     # Short ideas. Deliberately not mirror images of the long families above at
     # the same thresholds and horizons: a hedged short of the same events is the
@@ -375,6 +429,7 @@ def _short(conds: list[SignalCondition]) -> str:
         FeatureName.DIST_52W_HIGH: "vs 52w high",
         FeatureName.GAP_OPEN: "gap",
         FeatureName.SECTOR_REL_RETURN_20D: "20d vs sector",
+        FeatureName.MOMENTUM_12_1: "12-1m",
     }
     return ", ".join(
         f"{abbrev[c.feature]} {'>' if c.operator == GT else '<'} {_fmt(c.feature, c.value)}"
@@ -417,10 +472,15 @@ def _scopes(
     return out or [("single", [symbol], symbol)]
 
 
-def build_candidates(seed: Seed, sectors: dict[str, str]) -> list[Candidate]:
+def build_candidates(
+    seed: Seed, sectors: dict[str, str], *, min_hold: int | None = None
+) -> list[Candidate]:
     from app.agents.memory.agent import bag_of_words_embedding
+    from app.config import get_settings
     from app.services.hypothesis_validation import validate_hypothesis_consistency
 
+    if min_hold is None:
+        min_hold = get_settings().idea_min_holding_days
     out: list[Candidate] = []
     scopes = _scopes(seed.symbol, sectors)
     for fam in FAMILIES:
@@ -434,7 +494,7 @@ def build_candidates(seed: Seed, sectors: dict[str, str]) -> list[Candidate]:
             if rel is None:
                 continue
             for horizon, (scope, universe, scope_label) in product(fam.horizons, scopes):
-                if scope not in fam.scopes:
+                if scope not in fam.scopes or horizon < min_hold:
                     continue
                 where = (
                     f"{seed.symbol}"

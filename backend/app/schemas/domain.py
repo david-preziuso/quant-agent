@@ -229,6 +229,9 @@ class FeatureName(StrEnum):
     # 20-day return minus the median 20-day return of same-sector index
     # members on that date (multi-stock tests only).
     SECTOR_REL_RETURN_20D = "SECTOR_REL_RETURN_20D"
+    # 12-1 month momentum: return from 252 to 21 trading days ago (skips the
+    # most recent month, which tends to reverse).
+    MOMENTUM_12_1 = "MOMENTUM_12_1"
 
 
 # ---------------------------------------------------------------------------
@@ -350,6 +353,9 @@ class ResearchPlan(BaseModel):
     backtest_end: date
     benchmark: str = "SPY"
     transaction_cost_bps: float = Field(default=5.0, ge=0)
+    # REALISTIC: event studies charge modelled spread + impact per trade, with
+    # transaction_cost_bps as the floor (see services/transaction_costs.py).
+    cost_model: Literal["FLAT", "REALISTIC"] = "REALISTIC"
     walk_forward: WalkForwardConfig = Field(default_factory=WalkForwardConfig)
     experiment_mode: ExperimentMode = ExperimentMode.PORTFOLIO
     validation_stage: ValidationStage = ValidationStage.DISCOVERY

@@ -21,13 +21,17 @@ History:
   6 - Hedges sized by each stock's beta to SPY (one year of daily returns up
       to the signal day, Blume-adjusted, clipped to 0.25-3), instead of dollar
       for dollar. Shorts pay a 0.5%/year borrow fee per day held.
+  7 - Realistic trading costs in event studies: each trade pays a modelled
+      half-spread plus square-root market impact for a $1M trade, from the
+      stock's trailing 20-day volatility and dollar volume, never less than
+      the plan's flat cost (5 bps a side). 12-1 month momentum feature.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-METHODOLOGY_VERSION = 6
+METHODOLOGY_VERSION = 7
 
 
 def methodology_version(metrics: dict[str, Any] | None) -> int:

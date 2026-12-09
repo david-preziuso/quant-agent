@@ -15,7 +15,8 @@ Rules:
   VOLUME_ZSCORE_30D, RETURN_1D, RETURN_5D, RETURN_10D, RETURN_20D,
   VOLATILITY_20D, SMA_20, SMA_50, PRICE_VS_SMA_20, ABS_RETURN_1D,
   DIST_52W_HIGH (close vs 52-week high, <= 0), GAP_OPEN (open vs prior close),
-  SECTOR_REL_RETURN_20D (20d return minus sector median; multi-stock universes only)
+  SECTOR_REL_RETURN_20D (20d return minus sector median; multi-stock universes only),
+  MOMENTUM_12_1 (return from 12 months to 1 month ago)
 - Operators: GT, GTE, LT, LTE, EQ, BETWEEN
 - holding_period is trading days (1-60).
 - side is LONG (expect the stock to beat SPY) or SHORT (expect it to lag SPY).
