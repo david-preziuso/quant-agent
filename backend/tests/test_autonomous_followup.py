@@ -234,3 +234,47 @@ def test_csv_columns_include_lineage_fields():
         "research_generation",
     ):
         assert col in CSV_COLUMNS
+
+
+_SECTORS = {
+    "TSLA": "Consumer Discretionary",
+    **{f"CD{i}": "Consumer Discretionary" for i in range(6)},
+    "ODD": "Utilities",  # sector too small to test across
+}
+
+
+def test_single_stock_follow_up_is_tested_across_its_sector(monkeypatch):
+    from app.services import universe
+
+    monkeypatch.setattr(universe, "get_sector_map", lambda path=None: dict(_SECTORS))
+    child = build_child_hypothesis_from_recommendation(recommendation=_rec(), parent=_parent())
+    assert child.asset_universe[0] == "TSLA"
+    assert sorted(child.asset_universe[1:]) == [f"CD{i}" for i in range(6)]
+    assert child.title.endswith("— Consumer Discretionary sector (7 stocks)")
+
+    # No usable sector: the stock stays on its own.
+    lone = build_child_hypothesis_from_recommendation(
+        recommendation=_rec(), parent=_parent(asset_universe=["ODD"])
+    )
+    assert lone.asset_universe == ["ODD"]
+
+
+def test_stored_single_stock_spec_is_widened(monkeypatch):
+    from app.services import universe
+    from app.services.followup.same_run import widen_single_stock_spec
+
+    monkeypatch.setattr(universe, "get_sector_map", lambda path=None: dict(_SECTORS))
+    spec = {
+        "asset_universe": ["TSLA"],
+        "experiment_universe": ["TSLA"],
+        "experiment_mode": "PORTFOLIO",
+        "representative_asset": "TSLA",
+        "experiment_fingerprint": "fp",
+    }
+    out = widen_single_stock_spec(spec)
+    assert out["asset_universe"][0] == "TSLA" and len(out["asset_universe"]) == 7
+    assert out["experiment_universe"] == out["asset_universe"]
+    assert out["experiment_mode"] == "EVENT_STUDY"
+    assert out["representative_asset"] is None
+    assert out["experiment_fingerprint"] == "fp"  # duplicate detection unchanged
+    assert widen_single_stock_spec({"asset_universe": ["ODD"]}) == {"asset_universe": ["ODD"]}

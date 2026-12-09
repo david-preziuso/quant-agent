@@ -22,7 +22,7 @@ from app.services.experiment_equivalence import experiment_fingerprint, fingerpr
 from app.services.followup import queue as queue_svc
 from app.services.followup.child_hypothesis import build_child_hypothesis_from_recommendation
 from app.services.followup.selection_runner import select_and_queue_followups
-from app.services.universe import get_universe_symbols
+from app.services.universe import get_universe_symbols, sector_universe
 
 logger = get_logger(__name__)
 
@@ -73,6 +73,27 @@ def experiment_spec_from_recommendation_payload(payload: dict[str, Any] | None) 
     payload = payload or {}
     spec = payload.get("experiment_spec") or {}
     return dict(spec) if isinstance(spec, dict) else {}
+
+
+def widen_single_stock_spec(spec: dict[str, Any]) -> dict[str, Any]:
+    """Test a one-stock follow-up across the stock's sector instead.
+
+    Also applies to specs stored by earlier runs. The experiment fingerprint
+    does not depend on the asset list, so duplicate detection is unchanged.
+    """
+    assets = spec.get("asset_universe") or []
+    widened = sector_universe(assets[0]) if len(assets) == 1 else None
+    if not widened:
+        return spec
+    universe, _ = widened
+    return {
+        **spec,
+        "asset_universe": universe,
+        "experiment_universe": universe,
+        "experiment_mode": ExperimentMode.EVENT_STUDY.value,
+        "representative_asset": None,
+        "widened_from_symbol": assets[0],
+    }
 
 
 def build_experiment_spec(
@@ -244,6 +265,7 @@ async def materialize_same_run_followups(
                     unresolved_reason=payload.get("unresolved_reason"),
                 )
 
+            spec = widen_single_stock_spec(spec)
             fp = str(spec.get("experiment_fingerprint") or "")
             if fp and any(fingerprints_equivalent(fp, existing) for existing in known_fps):
                 row.status = "DEFERRED"
