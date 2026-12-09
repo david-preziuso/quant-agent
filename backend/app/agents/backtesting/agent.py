@@ -168,6 +168,7 @@ class BacktestingAgent:
         from app.services.event_study import (
             aggregate_event_metrics,
             attach_event_matched_excess,
+            cost_summary,
             primary_horizon_trades,
             run_event_study,
         )
@@ -289,6 +290,7 @@ class BacktestingAgent:
                 backtest_start=bt_start,
                 backtest_end=working_plan.backtest_end,
                 benchmark_frame=benchmark_frame,
+                cost_model=working_plan.cost_model,
             )
             # Still build a portfolio equity curve for the primary holding period
             # so dashboards/PDF retain a chart when possible.
@@ -310,6 +312,11 @@ class BacktestingAgent:
                     update={
                         "primary_horizon_days": metrics.primary_horizon_days,
                         "horizon_breakdown": metrics.horizon_breakdown,
+                        **cost_summary(
+                            analysis_trades,
+                            working_plan.transaction_cost_bps,
+                            working_plan.cost_model,
+                        ),
                     }
                 )
             curve_trades = _pf_trades

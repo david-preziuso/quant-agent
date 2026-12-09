@@ -13,7 +13,12 @@ from app.agents.backtesting.engine import (
     side_gross_return,
 )
 from app.services.beta import beta_at_signal, betas_for, hedge_return
-from app.services.transaction_costs import borrow_cost_frac
+from app.services.transaction_costs import (
+    COST_MODEL_FLAT,
+    COST_MODEL_REALISTIC,
+    borrow_cost_frac,
+    cost_per_side_frac,
+)
 from app.schemas.domain import (
     EntryRules,
     ExitRules,
@@ -34,6 +39,7 @@ _SIGNAL_INPUT_KEYS = (
     "dist_52w_high",
     "gap_open",
     "sector_rel_return_20d",
+    "momentum_12_1",
 )
 
 
@@ -122,9 +128,14 @@ def generate_event_trades_for_symbol(
     record_horizons: set[int] | None = None,
     horizon_stats: dict[int, list[float]] | None = None,
     benchmark_index: BenchmarkIndex | None = None,
+    cost_model: str = COST_MODEL_FLAT,
 ) -> list[TradeRecord]:
     """
     Cross-sectional event study: every qualifying signal becomes an event.
+
+    ``cost_model`` REALISTIC charges each trade the modelled spread + impact
+    known at its signal day (``transaction_cost_bps`` is then the floor);
+    FLAT charges ``transaction_cost_bps`` a side.
 
     Unlike portfolio mode, overlapping events on the same symbol are allowed
     when allow_overlapping=True (default for sample expansion).
@@ -146,9 +157,12 @@ def generate_event_trades_for_symbol(
     closes = _col(enriched, "close")
     inputs = {k: _col(enriched, k) for k in _SIGNAL_INPUT_KEYS if k in enriched.columns}
     trades: list[TradeRecord] = []
-    cost_frac = transaction_cost_bps / 10_000.0
-    side = entry_rules.side
     n = len(enriched)
+    if cost_model == COST_MODEL_REALISTIC:
+        cost_fracs = cost_per_side_frac(enriched, transaction_cost_bps)
+    else:
+        cost_fracs = np.full(n, transaction_cost_bps / 10_000.0)
+    side = entry_rules.side
     betas = betas_for(enriched, bench.close_series) if bench is not None else None
     last_signal_i = -10**9
     last_exit_date: date | None = None
@@ -176,6 +190,7 @@ def generate_event_trades_for_symbol(
         if entry_px is None:
             continue
         signal_inputs = {k: float(v[i]) for k, v in inputs.items() if np.isfinite(v[i])}
+        cost_frac = float(cost_fracs[i])
 
         max_exit: date | None = None
         for horizon in horizons:
@@ -219,7 +234,7 @@ def generate_event_trades_for_symbol(
                     entry_price=entry_px,
                     exit_price=exit_px,
                     return_pct=net,
-                    cost_bps=transaction_cost_bps * 2.0,
+                    cost_bps=cost_frac * 2.0 * 10_000.0,
                     signal_date=d,
                     horizon_days=horizon,
                     signal_inputs=signal_inputs,
@@ -566,6 +581,7 @@ def run_event_study(
     backtest_start: date | None = None,
     backtest_end: date | None = None,
     benchmark_frame: pd.DataFrame | None = None,
+    cost_model: str = COST_MODEL_FLAT,
 ) -> tuple[list[TradeRecord], PerformanceMetrics]:
     """Run cross-sectional event study across symbols and horizons."""
     hold = max(int(exit_rules.holding_period_days), 1)
@@ -599,6 +615,7 @@ def run_event_study(
                 record_horizons={hold},
                 horizon_stats=stats,
                 benchmark_index=bench_index,
+                cost_model=cost_model,
             )
         )
     all_trades.sort(
@@ -608,9 +625,33 @@ def run_event_study(
         update={
             "primary_horizon_days": hold,
             "horizon_breakdown": _stats_breakdown(stats),
+            **cost_summary(all_trades, transaction_cost_bps, cost_model),
         }
     )
     return all_trades, metrics
+
+
+def cost_summary(
+    trades: list[TradeRecord], flat_bps: float, cost_model: str
+) -> dict[str, float | str | None]:
+    """Average cost paid, and the mean excess had every trade paid the flat cost."""
+    priced = [t for t in trades if t.excess_return_pct is not None]
+    if not trades:
+        return {"cost_model": cost_model}
+    mean_cost = float(np.mean([t.cost_bps for t in trades])) / 2.0
+    flat_excess = (
+        float(
+            np.mean([t.excess_return_pct + (t.cost_bps - 2.0 * flat_bps) / 10_000.0 for t in priced])
+        )
+        if priced
+        else None
+    )
+    return {
+        "cost_model": cost_model,
+        "mean_cost_bps_per_side": mean_cost,
+        "flat_cost_bps_per_side": float(flat_bps),
+        "flat_cost_event_mean_excess": flat_excess,
+    }
 
 
 def primary_horizon_trades(trades: list[TradeRecord], hold: int) -> list[TradeRecord]:

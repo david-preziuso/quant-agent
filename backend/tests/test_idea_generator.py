@@ -101,3 +101,19 @@ def test_deterministic():
     a = select_novel([seed], SECTORS, _empty(), 1)[0].hypothesis.hypothesis_statement
     b = select_novel([seed], SECTORS, _empty(), 1)[0].hypothesis.hypothesis_statement
     assert a == b
+
+
+def test_only_slow_holds_by_default_and_slow_families_are_offered():
+    opp = _opp(
+        "NVDA",
+        {"return_1d": 0.03, "return_5d": 0.06, "volume_zscore_30d": 2.5},
+        [AnomalyType.MOMENTUM, AnomalyType.UNUSUALLY_HIGH_VOLUME],
+    )
+    seed = Seed.from_opportunity(opp)
+    cands = build_candidates(seed, SECTORS)
+    assert cands and all(c.horizon >= 20 for c in cands)
+    families = {c.family.key for c in cands}
+    assert {"momentum_12_1", "momentum_near_high", "low_volatility", "low_vol_momentum"} <= families
+    # Fast families come back when the minimum is lowered.
+    fast = {c.family.key for c in build_candidates(seed, SECTORS, min_hold=1)}
+    assert "short_term_continuation" in fast and "short_term_continuation" not in families

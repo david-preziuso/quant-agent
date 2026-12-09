@@ -107,7 +107,7 @@ def test_sector_relative_ideas_never_single_stock():
         supporting_metrics={},
         source_anomaly_types=[AnomalyType.MOMENTUM],
     )
-    cands = build_candidates(Seed.from_opportunity(opp), sectors)
+    cands = build_candidates(Seed.from_opportunity(opp), sectors, min_hold=1)
     rel = [
         c
         for c in cands
@@ -152,3 +152,17 @@ def test_dsr_ledger_keeps_same_basis_across_version_bumps():
 
     ledger = asyncio.run(run())
     assert sorted(ledger.sharpes_per_period) == [0.02, 0.05]
+
+
+def test_momentum_12_1_skips_the_last_month_and_needs_a_year():
+    import numpy as np
+    import pandas as pd
+
+    from app.services.features import enrich_ohlcv
+
+    days = pd.bdate_range("2020-01-01", periods=300)
+    close = pd.Series(np.linspace(100, 199.0, 300), index=days)
+    f = enrich_ohlcv(pd.DataFrame({"open": close, "high": close, "low": close, "close": close, "volume": 1e6}))
+    assert f["momentum_12_1"].iloc[:252].isna().all()
+    i = 299
+    assert np.isclose(f["momentum_12_1"].iloc[i], close.iloc[i - 21] / close.iloc[i - 252] - 1)

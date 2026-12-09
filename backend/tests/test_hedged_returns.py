@@ -177,7 +177,7 @@ def test_generator_offers_short_families():
     from app.services.idea_generator import FAMILIES
 
     shorts = [f for f in FAMILIES if f.side == "SHORT"]
-    assert {f.key for f in shorts} == {"overbought_fade", "gap_up_fade"}
+    assert {f.key for f in shorts} == {"overbought_fade", "gap_up_fade", "long_term_loser"}
     # No short family is the volume-breakout rule awaiting a pre-registered test.
     for f in shorts:
         assert FeatureName.VOLUME_ZSCORE_30D not in {
