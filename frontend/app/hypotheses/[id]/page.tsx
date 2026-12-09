@@ -6,6 +6,7 @@ import { HypothesisPipeline } from "@/components/HypothesisPipeline";
 import { OpportunityCard } from "@/components/OpportunityCard";
 import { ReviewActions } from "@/components/ReviewActions";
 import { ScoreSplit } from "@/components/ScoreSplit";
+import { TradingCosts } from "@/components/TradingCosts";
 import { api, ApiError } from "@/lib/api";
 import { primaryBacktestSymbol } from "@/lib/backtestChart";
 import { shortId } from "@/lib/format";
@@ -26,7 +27,11 @@ function PlanReadable({ plan }: { plan: ResearchPlan }) {
         </span>
         <span>hold {plan.holding_period}d</span>
         <span>bench {plan.benchmark}</span>
-        <span>{plan.transaction_cost_bps} bps</span>
+        <span>
+          {plan.cost_model === "REALISTIC"
+            ? `realistic costs (≥ ${plan.transaction_cost_bps} bps a side)`
+            : `${plan.transaction_cost_bps} bps a side`}
+        </span>
       </div>
       <div>
         <h3 className="mb-1 text-xs uppercase tracking-wider text-ink-500">
@@ -231,6 +236,7 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
             bars={bars}
             symbol={chartSymbol}
           />
+          {backtest.metrics ? <TradingCosts metrics={backtest.metrics} /> : null}
         </section>
       ) : null}
 

@@ -138,6 +138,11 @@ export interface PerformanceMetrics {
   out_of_sample_metrics?: Record<string, number> | null;
   final_holdout_metrics?: Record<string, number> | null;
   net_excess_return_5bps?: number | null;
+  // Methodology v7: realistic per-trade costs (absent on older results = flat).
+  cost_model?: "FLAT" | "REALISTIC" | null;
+  mean_cost_bps_per_side?: number | null;
+  flat_cost_bps_per_side?: number | null;
+  flat_cost_event_mean_excess?: number | null;
 }
 
 export interface EquityPoint {
@@ -489,6 +494,7 @@ export interface ResearchPlan {
   backtest_end: string;
   benchmark: string;
   transaction_cost_bps: number;
+  cost_model?: "FLAT" | "REALISTIC";
   walk_forward: WalkForwardConfig;
   evaluation_metrics: string[];
 }
