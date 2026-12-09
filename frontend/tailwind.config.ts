@@ -20,9 +20,9 @@ const config: Config = {
           100: "#e2e8f0",
         },
         accent: {
-          DEFAULT: "#2dd4bf",
-          dim: "#14b8a6",
-          muted: "#0f766e",
+          DEFAULT: "#a78bfa",
+          dim: "#8b6fd6",
+          muted: "#5b3fa3",
         },
         warn: {
           DEFAULT: "#f59e0b",

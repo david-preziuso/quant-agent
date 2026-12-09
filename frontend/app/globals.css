@@ -16,9 +16,9 @@
   --ql-text: #e2e8f0;
   --ql-text-secondary: #94a3b8;
   --ql-text-muted: #64748b;
-  --ql-accent: #2dd4bf;
-  --ql-accent-dim: #14b8a6;
-  --ql-accent-muted: #0f766e;
+  --ql-accent: #a78bfa;
+  --ql-accent-dim: #8b6fd6;
+  --ql-accent-muted: #5b3fa3;
   --ql-radius: 8px;
   --ql-radius-sm: 6px;
   --ql-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
@@ -32,7 +32,7 @@ body {
   @apply min-h-screen bg-ink-950 text-ink-100 antialiased;
   background-color: var(--ql-bg);
   background-image:
-    radial-gradient(ellipse 70% 40% at 50% -15%, rgba(45, 212, 191, 0.06), transparent),
+    radial-gradient(ellipse 70% 40% at 50% -15%, rgba(167, 139, 250, 0.07), transparent),
     linear-gradient(180deg, #0b0f14 0%, #0e1319 100%);
   background-attachment: fixed;
 }

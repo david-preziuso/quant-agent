@@ -9,7 +9,7 @@ import type { PerformanceMetrics } from "@/lib/types";
  * teal above zero, red below (the app's existing positive/negative inks);
  * every value also carries a sign in its label and tooltip. */
 
-const POS = "#2dd4bf";
+const POS = "#a78bfa";
 const NEG = "#f87171";
 const MUTED = "#64748b";
 const GRID = "#243041";
