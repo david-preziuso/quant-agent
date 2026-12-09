@@ -8,12 +8,15 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import ResearchQueueRecord, ResearchRecommendation
+from app.db.models import ResearchQueueRecord, ResearchRecommendation, ResearchRun
 from app.schemas.domain import (
+    ACTIVE_RUN_STALE_AFTER,
+    ACTIVE_RUN_STATES,
     OpportunityPriority,
     QueueItemStatus,
     RecommendationStatus,
     ResearchQueueItem,
+    ResearchRunState,
 )
 
 
@@ -182,3 +185,59 @@ async def mark_failed(session: AsyncSession, row: ResearchQueueRecord, error: st
     row.completed_at = datetime.now(timezone.utc)
     row.error = error[:2000]
     await session.flush()
+
+
+EXECUTING_RUN_FAILED = "EXECUTING_RUN_FAILED"
+
+
+def _orphan_reason(run: ResearchRun | None, now: datetime) -> str | None:
+    """Why a RUNNING item's executing run can no longer finish it (None if it can)."""
+    if run is None:
+        return "Executing research run no longer exists."
+    if run.state == ResearchRunState.FAILED.value:
+        return f"Executing research run failed: {run.error or 'unknown error'}"
+    started = run.started_at
+    if started is not None and started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    if run.state in ACTIVE_RUN_STATES and started and started < now - ACTIVE_RUN_STALE_AFTER:
+        return "Executing research run was abandoned (still active after 6 hours)."
+    return None
+
+
+async def release_orphaned_running_items(
+    session: AsyncSession, *, now: datetime | None = None
+) -> list[ResearchQueueRecord]:
+    """Close RUNNING items whose executing run failed, vanished or was abandoned.
+
+    Only a completed run marks its items done, so a crashed run used to leave
+    them RUNNING for good, with their recommendations QUEUED and their
+    experiment fingerprints counted as executed: similar follow-ups were then
+    skipped as duplicates forever. A released item is FAILED; its
+    recommendation is DEFERRED (not retried automatically) and stops blocking.
+    """
+    from app.services.followup.threads import refresh_thread_stats
+
+    now = now or datetime.now(timezone.utc)
+    rows = (
+        await session.execute(
+            select(ResearchQueueRecord, ResearchRun)
+            .outerjoin(ResearchRun, ResearchRun.id == ResearchQueueRecord.executing_research_run_id)
+            .where(ResearchQueueRecord.status == QueueItemStatus.RUNNING.value)
+        )
+    ).all()
+    released: list[ResearchQueueRecord] = []
+    for row, run in rows:
+        reason = _orphan_reason(run, now)
+        if reason is None:
+            continue
+        await mark_failed(session, row, reason)
+        rec = await session.get(ResearchRecommendation, row.recommendation_id)
+        if rec is not None and rec.status == RecommendationStatus.QUEUED.value:
+            rec.status = RecommendationStatus.DEFERRED.value
+            rec.deferred_reason = EXECUTING_RUN_FAILED
+            rec.payload = {**(rec.payload or {}), "execution_status": "FAILED"}
+        if row.research_thread_id:
+            await refresh_thread_stats(session, row.research_thread_id)
+        released.append(row)
+    await session.flush()
+    return released
