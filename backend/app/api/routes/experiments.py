@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
 from app.services.experiment_history import list_experiments
+from app.services.overview import build_overview
 
 router = APIRouter(tags=["experiments"])
 
@@ -19,3 +20,9 @@ async def get_experiments(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await list_experiments(db, limit=limit)
+
+
+@router.get("/overview")
+async def get_overview(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Program-level state: autopilot health, evidence, candidates, pre-registrations."""
+    return await build_overview(db)

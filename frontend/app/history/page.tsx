@@ -18,13 +18,13 @@ export default async function HistoryPage() {
     <div className="space-y-6">
       <div className="text-xs text-ink-500">
         <Link href="/" className="hover:text-ink-300">
-          Brief
+          Overview
         </Link>
         <span className="mx-2 text-ink-700">/</span>
-        <span className="font-mono text-ink-400">history</span>
+        <span className="font-mono text-ink-400">experiments</span>
       </div>
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink-100">Experiment history</h1>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink-100">Experiments</h1>
         <p className="mt-1 max-w-3xl text-sm text-ink-400">
           Every backtest the agent has run, with its evidence checks and the methodology version
           it was measured under. Ideas tested more than once are grouped, so you can see how the

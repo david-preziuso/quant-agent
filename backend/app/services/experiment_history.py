@@ -97,6 +97,9 @@ def build_row(
         "independent_event_count": _num(metrics.get("independent_event_count")),
         "mean_excess": _num(metrics.get("event_mean_excess_return")),
         "pvalue": _num(metrics.get("independent_event_excess_pvalue")),
+        "in_sample_mean_excess": _num(
+            (metrics.get("in_sample_metrics") or {}).get("event_mean_excess_return")
+        ),
         "oos_mean_excess": _num(
             (metrics.get("out_of_sample_metrics") or {}).get("event_mean_excess_return")
         ),

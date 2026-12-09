@@ -30,7 +30,7 @@ export default async function ActivityPage({ params }: PageProps) {
       <div className="space-y-3">
         <div className="text-xs text-ink-500">
           <Link href="/" className="hover:text-ink-300">
-            Brief
+            Overview
           </Link>
           <span className="mx-2">/</span>
           <Link href={`/runs/${runId}`} className="hover:text-ink-300">

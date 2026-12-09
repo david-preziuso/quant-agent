@@ -2,6 +2,7 @@ import type {
   ActivityListResponse,
   CreateResearchRunResponse,
   ExperimentHistoryResponse,
+  Overview,
   HumanReviewAction,
   HumanReviewResponse,
   Hypothesis,
@@ -84,6 +85,10 @@ function filenameFromContentDisposition(header: string | null): string | null {
 
 export const api = {
   baseUrl: PUBLIC_API_BASE,
+
+  getOverview(): Promise<Overview> {
+    return request<Overview>("/api/v1/overview");
+  },
 
   listExperiments(limit = 1000): Promise<ExperimentHistoryResponse> {
     return request<ExperimentHistoryResponse>(`/api/v1/experiments?limit=${limit}`);

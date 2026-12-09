@@ -9,15 +9,18 @@ export function SiteHeader() {
             Quant Lab
           </div>
           <div className="text-lg font-semibold tracking-tight text-ink-100 group-hover:text-accent">
-            AI Research Brief
+            Research Agent
           </div>
         </Link>
         <nav className="flex items-center gap-5 text-sm text-ink-400">
           <Link href="/" className="ql-focus rounded-sm hover:text-ink-100">
-            Brief
+            Overview
           </Link>
           <Link href="/history" className="ql-focus rounded-sm hover:text-ink-100">
-            History
+            Experiments
+          </Link>
+          <Link href="/brief" className="ql-focus rounded-sm hover:text-ink-100">
+            Latest run
           </Link>
           <span className="hidden font-mono text-[10px] uppercase tracking-[0.12em] text-ink-600 sm:inline">
             research only · no trading

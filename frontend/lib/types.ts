@@ -597,6 +597,7 @@ export interface ExperimentHistoryRow {
   independent_event_count: number | null;
   mean_excess: number | null;
   pvalue: number | null;
+  in_sample_mean_excess: number | null;
   oos_mean_excess: number | null;
   portfolio_excess: number | null;
   deflated_sharpe: number | null;
@@ -620,4 +621,52 @@ export interface ExperimentHistoryResponse {
     holdouts_evaluated: number;
   };
   experiments: ExperimentHistoryRow[];
+}
+
+export interface OverviewCandidate extends ExperimentHistoryRow {
+  consistent: boolean | null;
+  meets_bar: boolean;
+}
+
+export interface Preregistration {
+  name: string;
+  title: string;
+  written: string;
+  decision: string | null;
+  document: string;
+}
+
+export interface AutopilotOverview {
+  enabled: boolean;
+  scheduler_enabled: boolean;
+  next_run: string | null;
+  retests_per_night: number;
+  failure_streak: number;
+  max_consecutive_failures: number;
+  circuit_breaker_open: boolean;
+  last_scheduled_run: {
+    research_run_id: string;
+    state: string;
+    started_at: string | null;
+    error: string | null;
+  } | null;
+  latest_digest: { name: string; modified_at: string; markdown: string } | null;
+}
+
+export interface Overview {
+  current_methodology_version: number;
+  evidence: {
+    experiments: number;
+    ideas: number;
+    current_methodology: number;
+    stale: number;
+    with_pvalue: number;
+    broad_universe: number;
+    holdouts_evaluated: number;
+    by_status: Record<string, number>;
+  };
+  candidates: OverviewCandidate[];
+  candidate_rule: string;
+  preregistrations: Preregistration[];
+  autopilot: AutopilotOverview;
 }
