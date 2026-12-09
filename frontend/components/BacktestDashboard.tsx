@@ -317,7 +317,7 @@ export function BacktestDashboard({
                 eqY(v, equityPane.top, equityPane.h),
               )}
               fill="none"
-              stroke="#2dd4bf"
+              stroke="#a78bfa"
               strokeWidth="2"
             />
             {episode ? (
@@ -424,7 +424,7 @@ export function BacktestDashboard({
                 <polygon
                   key={`${t.symbol}-${t.entry_date}-${idx}`}
                   points={triangle(cx, cy, win)}
-                  fill={win ? "#2dd4bf" : "#f87171"}
+                  fill={win ? "#a78bfa" : "#f87171"}
                   opacity="0.9"
                 />
               );
@@ -466,7 +466,7 @@ export function BacktestDashboard({
                             true,
                             4,
                           )}
-                          fill="#2dd4bf"
+                          fill="#a78bfa"
                         />
                       ) : null}
                       {exitI != null ? (
@@ -477,7 +477,7 @@ export function BacktestDashboard({
                             false,
                             4,
                           )}
-                          fill={win ? "#2dd4bf" : "#f87171"}
+                          fill={win ? "#a78bfa" : "#f87171"}
                         />
                       ) : null}
                     </g>
