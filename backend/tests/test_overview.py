@@ -41,6 +41,18 @@ def _row(h, *, universe=86, is_mean=0.01, oos=0.01, p=0.01, adj=0.05, status="NE
     }
 
 
+def _windows(means, n=20):
+    return [
+        {"start": f"{2012 + k}-01-01", "independent_event_count": n,
+         "independent_mean_excess_return": m}
+        for k, m in enumerate(means)
+    ]
+
+
+STEADY = _windows([0.01, 0.004, 0.006, -0.002, 0.008])
+ONE_YEAR = _windows([0.08, -0.004, -0.003, 0.001, -0.002])
+
+
 def test_candidates_exclude_closed_rules_and_flag_the_bar():
     async def go():
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -64,18 +76,36 @@ def test_candidates_exclude_closed_rules_and_flag_the_bar():
         good = hyp("Oversold", OTHER)
         flips = hyp("Oversold 10d", OTHER, holding_period=10)
         single = hyp("Oversold NVDA", OTHER, holding_period=5)
+        one_year = hyp("Oversold 3d", OTHER, holding_period=3)
+        superseded = hyp("Oversold (old measurement)", OTHER, holding_period=2)
         await s.flush()
         rows = [
             _row(prereg),
-            _row(closed, adj=0.01),
-            _row(good, adj=0.08),
-            _row(flips, is_mean=-0.002, adj=0.02),
-            _row(single, universe=1, adj=0.001),
+            _row(closed),
+            _row(good),
+            _row(flips, is_mean=-0.002),
+            _row(single, universe=1),
+            _row(one_year),
+            _row(superseded),
         ]
-        out = await overview._candidates(s, rows)
+        # Latest measurement of each trial; the superseded row has none.
+        p = {prereg: 0.01, closed: 0.001, good: 0.004, flips: 0.002, single: 0.0001, one_year: 0.003}
+        trials = {
+            (h.title,): (h.id, h.id, {
+                "independent_event_excess_pvalue": pv,
+                "rolling_windows": ONE_YEAR if h is one_year else STEADY,
+            })
+            for h, pv in p.items()
+        }
+        out = await overview._candidates(s, rows, trials)
         await engine.dispose()
-        return [(c["title"], c["meets_bar"], c["consistent"]) for c in out]
+        return [(c["title"], c["meets_bar"], c["consistent"], c["survives_without_best_year"]) for c in out]
 
-    # Pre-registered rows, rules a pre-registration decided, and single stocks are
-    # excluded; a result that meets the bar ranks above a stronger one that doesn't.
-    assert asyncio.run(go()) == [("Oversold", True, True), ("Oversold 10d", False, False)]
+    # Pre-registered rows, rules a pre-registration decided, single stocks and
+    # superseded measurements are excluded; a result that meets the bar ranks
+    # above stronger ones that don't, and an edge from one year misses the bar.
+    assert asyncio.run(go()) == [
+        ("Oversold", True, True, True),
+        ("Oversold 10d", False, False, True),
+        ("Oversold 3d", False, True, False),
+    ]

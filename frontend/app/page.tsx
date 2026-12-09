@@ -101,13 +101,14 @@ function CandidateTable({ rows, rule }: { rows: OverviewCandidate[]; rule: strin
         </p>
       ) : (
         <div className="overflow-x-auto rounded border border-ink-800">
-          <table className="w-full min-w-[860px] text-left text-sm">
+          <table className="w-full min-w-[980px] text-left text-sm">
             <thead className="bg-ink-900/80 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-500">
               <tr>
                 <th className="px-3 py-2">Idea</th>
                 <th className="px-3 py-2">Stocks · events</th>
                 <th className="px-3 py-2">Discovery</th>
                 <th className="px-3 py-2">Validation</th>
+                <th className="px-3 py-2">Without best year</th>
                 <th className="px-3 py-2">p (BH-adj.)</th>
                 <th className="px-3 py-2">Verdict</th>
                 <th className="px-3 py-2">Bar</th>
@@ -133,6 +134,12 @@ function CandidateTable({ rows, rule }: { rows: OverviewCandidate[]; rule: strin
                   <td className={`px-3 py-2.5 font-mono text-xs ${(r.oos_mean_excess ?? 0) > 0 ? "text-ink-200" : "text-red-300"}`}>
                     {pct(r.oos_mean_excess)}
                   </td>
+                  <td
+                    className={`px-3 py-2.5 font-mono text-xs ${r.survives_without_best_year === false ? "text-red-300" : "text-ink-200"}`}
+                  >
+                    {pct(r.mean_without_best_year)}
+                    {r.best_year ? <span className="text-ink-500"> (no {r.best_year})</span> : null}
+                  </td>
                   <td className="px-3 py-2.5 font-mono text-xs text-ink-300">
                     {p3(r.pvalue)} <span className="text-ink-500">({p3(r.bh_adjusted_p)})</span>
                   </td>
@@ -146,6 +153,8 @@ function CandidateTable({ rows, rule }: { rows: OverviewCandidate[]; rule: strin
                       <span className="text-accent">meets bar</span>
                     ) : r.consistent === false ? (
                       <span className="text-ink-500">sign flips</span>
+                    ) : r.survives_without_best_year === false ? (
+                      <span className="text-ink-500">one-year edge</span>
                     ) : (
                       <span className="text-ink-500">p too high</span>
                     )}
@@ -238,9 +247,9 @@ export default async function OverviewPage() {
           <section className="grid grid-cols-2 gap-3 md:grid-cols-5">
             <Stat label="Experiments" value={data.evidence.experiments} note={`${data.evidence.ideas} distinct ideas`} />
             <Stat
-              label="Tests with a p-value"
-              value={data.evidence.with_pvalue}
-              note="the multiple-testing burden"
+              label="Distinct trials"
+              value={data.evidence.distinct_trials}
+              note={`${data.evidence.distinct_rules} rules · ${data.evidence.with_pvalue} tests incl. re-runs`}
             />
             <Stat
               label={`On methodology v${data.current_methodology_version}`}

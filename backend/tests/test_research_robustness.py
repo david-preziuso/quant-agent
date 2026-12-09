@@ -421,3 +421,27 @@ async def test_backtest_requests_only_its_window_and_reuses_cache(db_session: As
     assert plan.backtest_start - timedelta(days=400) <= requested_start < plan.backtest_start
     await agent.run(db_session, plan, persist=False)
     assert len(calls) == 1  # second run served entirely from the DB
+
+
+def test_leave_one_year_out_finds_an_edge_from_one_year():
+    from app.services.robustness import leave_one_year_out
+
+    def windows(means, n=10):
+        return [
+            {"start": f"{2015 + k}-01-01", "independent_event_count": n,
+             "independent_mean_excess_return": m}
+            for k, m in enumerate(means)
+        ]
+
+    steady = leave_one_year_out(windows([0.01, 0.02, 0.01, 0.015]))
+    assert steady["survives_without_best_year"] == 1.0
+    assert steady["best_year"] == 2016.0
+    assert abs(steady["mean_without_best_year"] - 0.035 / 3) < 1e-12
+
+    spike = leave_one_year_out(windows([0.10, -0.01, -0.01, 0.0]))
+    assert spike["survives_without_best_year"] == 0.0 and spike["best_year"] == 2015.0
+    assert spike["best_year_share"] > 1.0  # the other years net to a loss
+
+    # Years without events are ignored; fewer than three years is untestable.
+    assert leave_one_year_out(windows([0.01, 0.02]) + windows([0.0], n=0)) is None
+    assert leave_one_year_out(None) is None
