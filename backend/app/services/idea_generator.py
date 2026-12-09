@@ -6,8 +6,11 @@ duplicates. This generator instead:
 
 1. Builds a grid of candidate rules from several *families* (dip buying,
    capitulation, trend following, volume breakouts...), each with a few
-   thresholds and holding periods, tested over one of three *scopes*: the
-   triggering stock alone, its GICS sector, or the whole S&P 500.
+   thresholds and holding periods, tested over the triggering stock's GICS
+   sector or the whole S&P 500. The triggering stock picks the rule; it is
+   not tested on its own (one stock gives too few independent events, so
+   single-stock results are mostly chance). A stock with no sector data falls
+   back to a single-stock test.
 2. Drops candidates that contradict what the stock is actually doing (a
    "buy the dip" rule for a stock that just rallied) or that fail the
    standard consistency validation.
@@ -52,8 +55,8 @@ _MOM = {AnomalyType.MOMENTUM, AnomalyType.LARGE_PRICE_MOVE}
 NOVELTY_WEIGHT = 0.65
 RELEVANCE_WEIGHT = 0.35
 # At most this many whole-market (500-stock) experiments per batch: they are
-# the slowest to backtest.
-MAX_MARKET_WIDE_PER_BATCH = 1
+# the slowest to backtest (about a minute each).
+MAX_MARKET_WIDE_PER_BATCH = 2
 MIN_SECTOR_SIZE = 5
 
 # Feature -> key in anomaly/opportunity supporting_metrics.
@@ -403,7 +406,7 @@ def _relevance(seed: Seed, family: Family, conds: list[SignalCondition]) -> floa
 def _scopes(
     symbol: str, sectors: dict[str, str]
 ) -> list[tuple[str, list[str], str]]:
-    out: list[tuple[str, list[str], str]] = [("single", [symbol], symbol)]
+    out: list[tuple[str, list[str], str]] = []
     sector = sectors.get(symbol)
     if sector:
         peers = sorted(s for s, sec in sectors.items() if sec == sector and s != symbol)
@@ -412,7 +415,8 @@ def _scopes(
     if len(sectors) >= MIN_SECTOR_SIZE:
         others = sorted(s for s in sectors if s != symbol)
         out.append(("market", [symbol, *others], f"S&P 500 ({len(others) + 1} stocks)"))
-    return out
+    # Single-stock only when there is nothing broader to test on.
+    return out or [("single", [symbol], symbol)]
 
 
 def build_candidates(seed: Seed, sectors: dict[str, str]) -> list[Candidate]:

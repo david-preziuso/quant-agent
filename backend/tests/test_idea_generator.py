@@ -60,15 +60,19 @@ def test_candidates_never_contradict_the_signal():
         assert "NVDA" == c.hypothesis.asset_universe[0]
 
 
-def test_scopes_cover_stock_sector_and_market():
+def test_scopes_are_sector_and_market_not_the_stock_alone():
     opp = _opp("JNJ", {"return_5d": -0.06}, [AnomalyType.LARGE_PRICE_MOVE])
     scopes = {
         (c.scope, len(c.universe))
         for c in build_candidates(Seed.from_opportunity(opp), SECTORS)
     }
-    assert ("single", 1) in scopes
-    assert ("sector", 9) in scopes
-    assert ("market", len(SECTORS)) in scopes
+    assert scopes == {("sector", 9), ("market", len(SECTORS))}
+
+
+def test_stock_without_sector_data_falls_back_to_single():
+    opp = _opp("ZZZ", {"return_5d": -0.06}, [AnomalyType.LARGE_PRICE_MOVE])
+    cands = build_candidates(Seed.from_opportunity(opp), {"ZZZ": "Utilities"})
+    assert cands and {(c.scope, len(c.universe)) for c in cands} == {("single", 1)}
 
 
 def test_batch_is_diverse_and_caps_market_wide():
