@@ -5,6 +5,7 @@ import { BacktestDashboard } from "@/components/BacktestDashboard";
 import { HypothesisPipeline } from "@/components/HypothesisPipeline";
 import { OpportunityCard } from "@/components/OpportunityCard";
 import { ReviewActions } from "@/components/ReviewActions";
+import { ResultEvidence } from "@/components/ResultEvidence";
 import { ScoreSplit } from "@/components/ScoreSplit";
 import { TradingCosts } from "@/components/TradingCosts";
 import { api, ApiError } from "@/lib/api";
@@ -229,6 +230,9 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
           <h2 className="text-sm font-medium uppercase tracking-wider text-ink-400">
             Backtest
           </h2>
+          {backtest.metrics?.event_count ? (
+            <ResultEvidence metrics={backtest.metrics} side={plan?.entry_rules?.side} />
+          ) : null}
           <BacktestDashboard
             equityCurve={backtest.equity_curve}
             trades={backtest.trades}

@@ -108,6 +108,13 @@ def _apply_point_in_time(asset_bars, universe, membership, start, end):
         member_days = membership.mask(sym, days)
         n_member = int(member_days.sum())
         if n_member == 0:
+            # An index stock that was never a member during the window is never
+            # tradable in it. Leaving it untagged would treat it like an ETF and
+            # trade it on every day (a reused ticker can then bring in an
+            # unrelated, illiquid security).
+            frame = asset_bars.get(sym)
+            if frame is not None and not frame.empty:
+                tagged[sym] = frame.assign(**{INDEX_MEMBER_COLUMN: False})
             continue
         members_in_window += 1
         is_former = not membership.is_member(sym, end)
@@ -317,6 +324,7 @@ class BacktestingAgent:
                             working_plan.transaction_cost_bps,
                             working_plan.cost_model,
                         ),
+                        "excess_path": (metrics.model_extra or {}).get("excess_path"),
                     }
                 )
             curve_trades = _pf_trades

@@ -183,3 +183,24 @@ async def test_provider_outage_is_not_cached_as_delisted(session):  # noqa: F811
     provider.fail = False
     again = await sync_bars(session, ["AAA"], now=_utc(2024, 7, 2), **kw)
     assert again["AAA"] == "full"
+
+
+def test_index_stock_never_a_member_in_the_window_is_never_tradable():
+    import numpy as np
+    import pandas as pd
+
+    from app.agents.backtesting.agent import _apply_point_in_time
+    from app.agents.backtesting.engine import INDEX_MEMBER_COLUMN
+    from app.services.universe import Membership
+
+    days = pd.bdate_range("2015-01-01", periods=30)
+    frame = pd.DataFrame({"close": np.linspace(10, 12, 30)}, index=days)
+    membership = Membership({"GONE": [(None, date(2011, 7, 5))], "HERE": [(None, None)]})
+    tagged, summary = _apply_point_in_time(
+        {"GONE": frame, "HERE": frame, "SPY": frame}, ["GONE", "HERE", "SPY"],
+        membership, days[0].date(), days[-1].date(),
+    )
+    assert not tagged["GONE"][INDEX_MEMBER_COLUMN].any()
+    assert tagged["HERE"][INDEX_MEMBER_COLUMN].all()
+    assert INDEX_MEMBER_COLUMN not in tagged["SPY"].columns  # not an index stock
+    assert summary["members_in_window"] == 1
