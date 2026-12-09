@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ForwardTracking } from "@/components/overview/ForwardTracking";
 import { Markdown } from "@/components/overview/Markdown";
 import { RunList } from "@/components/RunList";
 import { TriggerResearchButton } from "@/components/TriggerResearchButton";
@@ -259,6 +260,8 @@ export default async function OverviewPage() {
           </section>
 
           <CandidateTable rows={data.candidates} rule={data.candidate_rule} />
+
+          <ForwardTracking data={data.forward} />
 
           <div className="grid gap-10 lg:grid-cols-[3fr_2fr]">
             <section className="space-y-3">

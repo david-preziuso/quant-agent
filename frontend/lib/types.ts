@@ -668,5 +668,49 @@ export interface Overview {
   candidates: OverviewCandidate[];
   candidate_rule: string;
   preregistrations: Preregistration[];
+  forward: ForwardTracking;
   autopilot: AutopilotOverview;
+}
+
+export interface ForwardSignal {
+  symbol: string;
+  signal_date: string;
+  status: "OPEN" | "CLOSED" | "WITHDRAWN";
+  entry_date: string | null;
+  exit_date: string | null;
+  excess_return: number | null;
+}
+
+export interface ForwardRule {
+  name: string;
+  title: string;
+  document: string | null;
+  side: "LONG" | "SHORT";
+  holding_period: number;
+  tracking_start: string;
+  verdict_date: string;
+  days_to_verdict: number;
+  verdict_rule: string;
+  verdict: "TRACKING" | "PASSED" | "FAILED" | "INCONCLUSIVE";
+  spec_edited: boolean;
+  signals: number;
+  open: number;
+  closed: number;
+  withdrawn: number;
+  recorded_live: number;
+  independent_events: number;
+  min_independent_events: number;
+  mean_excess: number | null;
+  all_events_mean_excess: number | null;
+  hit_rate: number | null;
+  pvalue: number | null;
+  ci_low: number | null;
+  ci_high: number | null;
+  last_signal_date: string | null;
+  recent: ForwardSignal[];
+}
+
+export interface ForwardTracking {
+  rules: ForwardRule[];
+  error: string | null;
 }
