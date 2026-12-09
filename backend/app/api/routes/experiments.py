@@ -26,3 +26,11 @@ async def get_experiments(
 async def get_overview(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Program-level state: autopilot health, evidence, candidates, pre-registrations."""
     return await build_overview(db)
+
+
+@router.get("/forward-tracking")
+async def get_forward_tracking(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Frozen rules tracked forward: signals recorded since each tracking start."""
+    from app.services.forward_tracking import forward_overview
+
+    return await forward_overview(db)

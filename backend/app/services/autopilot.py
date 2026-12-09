@@ -303,6 +303,21 @@ async def build_digest(
     return "\n".join(lines) + "\n"
 
 
+async def _track_forward(session: AsyncSession, notes: list[str]) -> list[str]:
+    """Record new signals of every frozen rule; returns the digest section."""
+    from app.services.forward_tracking import digest_lines, forward_overview, track_all
+
+    try:
+        results = await track_all(session)
+        summaries = (await forward_overview(session))["rules"]
+    except Exception as exc:  # noqa: BLE001 — forward tracking must not fail the night
+        await session.rollback()
+        notes.append(f"Forward tracking failed: {exc}")
+        logger.exception("autopilot_forward_tracking_failed")
+        return []
+    return digest_lines(results, summaries)
+
+
 async def run_autopilot_cycle(*, force: bool = False) -> dict[str, Any]:
     """One autopilot night. ``force`` skips the trading-day and once-a-day guards."""
     from app.db.session import AsyncSessionLocal
@@ -337,7 +352,9 @@ async def run_autopilot_cycle(*, force: bool = False) -> dict[str, Any]:
                 logger.exception("autopilot_retest_failed")
         if not retests:
             notes.append("No stale results needed re-testing.")
+        forward_lines = await _track_forward(session, notes)
         digest = await build_digest(session, run_id, retests, notes)
+        digest += "\n".join(forward_lines) + ("\n" if forward_lines else "")
         run = await session.get(ResearchRun, run_id)
         if run is not None:
             run.metadata_ = {

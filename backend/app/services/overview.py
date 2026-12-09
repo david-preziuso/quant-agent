@@ -20,6 +20,7 @@ from app.config import get_settings
 from app.db.models import HypothesisRecord, ResearchRun
 from app.schemas.domain import ResearchTrigger, ResearchType
 from app.services.experiment_history import list_experiments
+from app.services.forward_tracking import forward_overview
 
 # A pre-registration candidate is tested on a broad universe, measured under
 # the current methodology, and not already closed by a pre-registration.
@@ -189,5 +190,6 @@ async def build_overview(session: AsyncSession) -> dict[str, Any]:
             f"p-value is below {BAR_MAX_BH_ADJUSTED_P:.2f}."
         ),
         "preregistrations": _preregistrations(),
+        "forward": await forward_overview(session),
         "autopilot": await _autopilot(session),
     }
