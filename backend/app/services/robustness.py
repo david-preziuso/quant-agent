@@ -21,6 +21,8 @@ HIGH_VOL_THRESHOLD = 0.20
 # Minimum independent events for a window/regime to count as "tested".
 MIN_EVENTS_PER_WINDOW = 5
 MIN_EVENTS_PER_REGIME = 10
+# Leave-one-year-out needs at least this many years with events.
+MIN_YEARS_FOR_LOYO = 3
 
 REGIMES = ("BULL", "BEAR", "HIGH_VOL", "LOW_VOL")
 
@@ -82,6 +84,37 @@ def rolling_windows(
     return out
 
 
+def leave_one_year_out(windows: list[dict[str, Any]] | None) -> dict[str, float] | None:
+    """Does the mean independent-event excess survive dropping its best year?
+
+    Built from the per-year windows (counts and means add up exactly), so it
+    works on stored results too. ``best_year`` is the year whose removal
+    lowers the mean the most; ``best_year_share`` is that year's share of the
+    total excess (above 1 means the other years net to a loss).
+    """
+    years = [
+        (int(str(w["start"])[:4]), float(w.get("independent_event_count") or 0),
+         float(w.get("independent_mean_excess_return") or 0.0))
+        for w in windows or []
+    ]
+    years = [y for y in years if y[1] > 0]
+    if len(years) < MIN_YEARS_FOR_LOYO:
+        return None
+    n_total = sum(n for _y, n, _m in years)
+    s_total = sum(n * m for _y, n, m in years)
+    without = {y: (s_total - n * m) / (n_total - n) for y, n, m in years}
+    best_year = min(without, key=without.get)
+    contrib = {y: n * m for y, n, m in years}
+    return {
+        "years": float(len(years)),
+        "mean_excess": s_total / n_total,
+        "best_year": float(best_year),
+        "mean_without_best_year": float(without[best_year]),
+        "best_year_share": float(contrib[best_year] / s_total) if s_total > 0 else 0.0,
+        "survives_without_best_year": float(without[best_year] > 0),
+    }
+
+
 def regime_breakdown(
     trades: list[TradeRecord], labels: dict[date, tuple[str, str]]
 ) -> dict[str, dict[str, float]]:
@@ -136,6 +169,11 @@ def analyze_robustness(
             sum(1 for r in tested_regimes if regimes[r]["mean_excess_return"] > 0)
         ),
     }
+    loyo = leave_one_year_out(windows)
+    if loyo is not None:
+        summary["mean_without_best_year"] = loyo["mean_without_best_year"]
+        summary["best_year"] = loyo["best_year"]
+        summary["best_year_share"] = loyo["best_year_share"]
     sector_stats = sector_breakdown(trades, sectors or {})
     tested_sectors = [
         k for k, m in sector_stats.items() if m["independent_event_count"] >= MIN_EVENTS_PER_REGIME

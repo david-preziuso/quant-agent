@@ -21,6 +21,8 @@ from app.db.models import HypothesisRecord, ResearchRun
 from app.schemas.domain import ResearchTrigger, ResearchType
 from app.services.experiment_history import list_experiments
 from app.services.forward_tracking import forward_overview
+from app.services.multiple_testing import adjusted_pvalues, latest_trials
+from app.services.robustness import leave_one_year_out
 
 # A pre-registration candidate is tested on a broad universe, measured under
 # the current methodology, and not already closed by a pre-registration.
@@ -29,6 +31,7 @@ CANDIDATE_LIMIT = 6
 CANDIDATE_EXCLUDED_STATUSES = {"REJECTED", "INSUFFICIENT_EVIDENCE"}
 # The bar for writing a pre-registration (see docs/preregistration).
 BAR_MAX_BH_ADJUSTED_P = 0.10
+# ...and the mean excess must stay positive with its best year left out.
 PREREG_DIR = Path(__file__).resolve().parents[3] / "docs" / "preregistration"
 DIGEST_MAX_CHARS = 20_000
 
@@ -41,9 +44,16 @@ def _consistent(row: dict[str, Any]) -> bool | None:
     return a > 0 and b > 0
 
 
-async def _candidates(session: AsyncSession, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def _candidates(
+    session: AsyncSession,
+    rows: list[dict[str, Any]],
+    trials: dict[tuple, tuple] | None = None,
+) -> list[dict[str, Any]]:
     from app.services.autopilot import preregistered_rules, rule_key
 
+    trials = trials if trials is not None else await latest_trials(session)
+    adjusted = adjusted_pvalues(trials)["by_hypothesis"]
+    latest = {str(hid): m for _rid, hid, m in trials.values()}
     pool = [
         r
         for r in rows
@@ -52,6 +62,8 @@ async def _candidates(session: AsyncSession, rows: list[dict[str, Any]]) -> list
         and r["status"] not in CANDIDATE_EXCLUDED_STATUSES
         and r["research_type"] != ResearchType.PREREGISTERED.value
         and r["pvalue"] is not None
+        # Superseded by a later measurement of the same trial.
+        and r["hypothesis_id"] in adjusted
     ]
     if not pool:
         return []
@@ -70,9 +82,22 @@ async def _candidates(session: AsyncSession, rows: list[dict[str, Any]]) -> list
         if rule_key(payloads.get(_uuid(r["hypothesis_id"]))) in closed:
             continue
         consistent = _consistent(r)
-        adj = r["bh_adjusted_p"]
-        meets_bar = bool(consistent) and adj is not None and adj < BAR_MAX_BH_ADJUSTED_P
-        open_pool.append({**r, "consistent": consistent, "meets_bar": meets_bar})
+        adj = adjusted[r["hypothesis_id"]]
+        loyo = leave_one_year_out(latest[r["hypothesis_id"]].get("rolling_windows"))
+        survives = None if loyo is None else bool(loyo["survives_without_best_year"])
+        meets_bar = bool(consistent) and adj < BAR_MAX_BH_ADJUSTED_P and bool(survives)
+        open_pool.append(
+            {
+                **r,
+                "bh_adjusted_p": adj,
+                "consistent": consistent,
+                "best_year": int(loyo["best_year"]) if loyo else None,
+                "mean_without_best_year": loyo["mean_without_best_year"] if loyo else None,
+                "best_year_share": loyo["best_year_share"] if loyo else None,
+                "survives_without_best_year": survives,
+                "meets_bar": meets_bar,
+            }
+        )
 
     def rank(r: dict[str, Any]) -> tuple:
         adj = r["bh_adjusted_p"]
@@ -167,6 +192,8 @@ async def build_overview(session: AsyncSession) -> dict[str, Any]:
     history = await list_experiments(session)
     rows = history["experiments"]
     summary = history["summary"]
+    trials = await latest_trials(session)
+    counted = adjusted_pvalues(trials)
     return {
         "current_methodology_version": history["current_methodology_version"],
         "evidence": {
@@ -175,19 +202,24 @@ async def build_overview(session: AsyncSession) -> dict[str, Any]:
             "current_methodology": sum(1 for r in rows if r["is_current_methodology"]),
             "stale": summary["stale"],
             "with_pvalue": sum(1 for r in rows if r["pvalue"] is not None),
+            "distinct_trials": counted["trials"],
+            "distinct_rules": counted["rules"],
             "broad_universe": sum(
                 1 for r in rows if (r["universe_size"] or 0) >= CANDIDATE_MIN_UNIVERSE
             ),
             "holdouts_evaluated": summary["holdouts_evaluated"],
             "by_status": summary["by_status"],
         },
-        "candidates": await _candidates(session, rows),
+        "candidates": await _candidates(session, rows, trials),
         "candidate_rule": (
             f"Tested on {CANDIDATE_MIN_UNIVERSE}+ stocks under the current methodology, "
             "not rejected, and not already decided by a pre-registration. It meets the "
             "bar for a pre-registration when its mean excess is positive in both the "
-            "discovery and validation periods and its Benjamini-Hochberg adjusted "
-            f"p-value is below {BAR_MAX_BH_ADJUSTED_P:.2f}."
+            "discovery and validation periods, stays positive with its best year left "
+            "out, and its Benjamini-Hochberg adjusted p-value is below "
+            f"{BAR_MAX_BH_ADJUSTED_P:.2f}. The adjustment is recomputed over the latest "
+            "measurement of every distinct trial (one rule on one universe), so re-tests "
+            "do not count as new tests."
         ),
         "preregistrations": _preregistrations(),
         "forward": await forward_overview(session),

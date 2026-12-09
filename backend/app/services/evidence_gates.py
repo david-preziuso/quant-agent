@@ -519,6 +519,17 @@ def evaluate_evidence_gates(
                 detail="Partly stable: " + "; ".join(gaps) + ".",
                 metrics=r_metrics,
             )
+    without_best = rsum.get("mean_without_best_year")
+    if mean_ex is not None and mean_ex > 0 and without_best is not None and without_best <= 0:
+        # Reported, not graded: the gate states are part of the methodology version.
+        flags.append("EDGE_CONCENTRATED_IN_ONE_YEAR")
+        robust = robust.model_copy(
+            update={
+                "detail": robust.detail
+                + f" Without {int(rsum.get('best_year', 0))} the mean excess is "
+                f"{without_best:+.2%}: the edge comes from one year."
+            }
+        )
     gates.append(robust)
 
     # MULTIPLE TESTING — every experiment ever run counts toward the bar
@@ -626,7 +637,10 @@ def _multiple_testing_gate(
     """Benjamini-Hochberg FDR across all experiments + deflated Sharpe."""
     p = metrics.independent_event_excess_pvalue
     n_trials = ledger.n_prior + 1
-    gm: dict[str, float] = {"experiments_tested": float(n_trials)}
+    gm: dict[str, float] = {
+        "experiments_tested": float(max(ledger.n_experiments, ledger.n_prior) + 1),
+        "distinct_trials": float(n_trials),
+    }
 
     dsr = None
     sr = metrics.sharpe_per_period
@@ -638,8 +652,8 @@ def _multiple_testing_gate(
             int(metrics.n_return_periods),
             float(metrics.returns_skew or 0.0),
             float(metrics.returns_kurtosis or 3.0),
-            # Every experiment ever run counts as a trial, even those whose
-            # Sharpe was computed on an older basis and is left out of the variance.
+            # Every distinct trial counts, even those whose Sharpe was computed
+            # on an older basis and is left out of the variance.
             n_trials=max(len(trial_srs), n_trials, 1),
             var_sharpe=var_sr,
         )
@@ -658,7 +672,7 @@ def _multiple_testing_gate(
             name="MULTIPLE_TESTING",
             state=GateState.NOT_TESTED,
             detail=(
-                f"No p-value (insufficient independent events); {n_trials} experiments "
+                f"No p-value (insufficient independent events); {n_trials} distinct trials "
                 f"tested to date.{dsr_txt}"
             ),
             metrics=gm,
@@ -670,7 +684,7 @@ def _multiple_testing_gate(
             name="MULTIPLE_TESTING",
             state=GateState.PASS,
             detail=(
-                f"Survives false-discovery control across {m} experiments "
+                f"Survives false-discovery control across {m} distinct trials "
                 f"(p={p:.4f}, adjusted {adj_p:.3f} <= {FDR_Q:.2f}).{dsr_txt}"
             ),
             metrics=gm,
@@ -678,20 +692,20 @@ def _multiple_testing_gate(
     if significant:
         # Survives FDR, but the effect is not positive.
         why = (
-            f"Statistically distinguishable from zero after adjusting for {m} experiments "
+            f"Statistically distinguishable from zero after adjusting for {m} distinct trials "
             f"(p={p:.4f}, adjusted {adj_p:.3f}), but the effect is negative: the rule "
             "underperforms the benchmark."
         )
     elif p < 0.05:
         flags.append("NOT_SIGNIFICANT_AFTER_MULTIPLE_TESTING")
         why = (
-            f"p={p:.4f} looks significant alone, but adjusted for {m} experiments it is "
+            f"p={p:.4f} looks significant alone, but adjusted for {m} distinct trials it is "
             f"{adj_p:.3f} > {FDR_Q:.2f}: consistent with a lucky find at this volume of testing."
         )
     else:
         why = (
             f"Not statistically significant (independent-event p={p:.4f}; "
-            f"{m} experiment{'s' if m != 1 else ''} in the testing ledger)."
+            f"{m} distinct trial{'s' if m != 1 else ''} in the testing ledger)."
         )
     return EvidenceGate(
         name="MULTIPLE_TESTING",

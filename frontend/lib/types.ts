@@ -625,6 +625,10 @@ export interface ExperimentHistoryResponse {
 
 export interface OverviewCandidate extends ExperimentHistoryRow {
   consistent: boolean | null;
+  best_year: number | null;
+  mean_without_best_year: number | null;
+  best_year_share: number | null;
+  survives_without_best_year: boolean | null;
   meets_bar: boolean;
 }
 
@@ -661,6 +665,8 @@ export interface Overview {
     current_methodology: number;
     stale: number;
     with_pvalue: number;
+    distinct_trials: number;
+    distinct_rules: number;
     broad_universe: number;
     holdouts_evaluated: number;
     by_status: Record<string, number>;
