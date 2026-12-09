@@ -45,6 +45,18 @@ ASSUMED_TRADE_NOTIONAL_USD = 1_000_000.0
 SPREAD_COEF = 2.2
 IMPACT_COEF = 0.5
 COST_WINDOW = 20
+# Below this average daily dollar volume a $1M position is over 20% of a day's
+# trading: not something a real strategy would do (and, in S&P data, a sign of
+# a bad or reused ticker). Realistic-cost tests skip such trades.
+MIN_TRADABLE_DOLLAR_VOLUME = 5_000_000.0
+
+
+def tradable_mask(frame: pd.DataFrame) -> np.ndarray:
+    """True where the trailing 20-day dollar volume is known and at least the minimum."""
+    close = pd.to_numeric(frame["close"], errors="coerce").astype(float)
+    volume = pd.to_numeric(frame["volume"], errors="coerce").astype(float)
+    dv = (close * volume).rolling(COST_WINDOW, min_periods=10).mean().to_numpy(dtype=float)
+    return np.isfinite(dv) & (dv >= MIN_TRADABLE_DOLLAR_VOLUME)
 
 
 def cost_per_side_frac(frame: pd.DataFrame, floor_bps: float) -> np.ndarray:

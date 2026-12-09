@@ -18,6 +18,7 @@ from app.services.transaction_costs import (
     COST_MODEL_REALISTIC,
     borrow_cost_frac,
     cost_per_side_frac,
+    tradable_mask,
 )
 from app.schemas.domain import (
     EntryRules,
@@ -160,13 +161,15 @@ def generate_event_trades_for_symbol(
     n = len(enriched)
     if cost_model == COST_MODEL_REALISTIC:
         cost_fracs = cost_per_side_frac(enriched, transaction_cost_bps)
+        tradable = tradable_mask(enriched)
     else:
         cost_fracs = np.full(n, transaction_cost_bps / 10_000.0)
+        tradable = np.ones(n, dtype=bool)
     side = entry_rules.side
     betas = betas_for(enriched, bench.close_series) if bench is not None else None
     last_signal_i = -10**9
     last_exit_date: date | None = None
-    signal = rules_mask(enriched, entry_rules.conditions, entry_rules.logic)
+    signal = rules_mask(enriched, entry_rules.conditions, entry_rules.logic) & tradable
 
     for i in np.flatnonzero(signal[: max(n - 1, 0)]):
         i = int(i)
@@ -626,9 +629,84 @@ def run_event_study(
             "primary_horizon_days": hold,
             "horizon_breakdown": _stats_breakdown(stats),
             **cost_summary(all_trades, transaction_cost_bps, cost_model),
+            "excess_path": excess_path(all_trades, bars_by_symbol, bench_index, hold),
         }
     )
     return all_trades, metrics
+
+
+# The path is computed on at most this many independent events (evenly spaced
+# in time) to bound the work on very frequent rules.
+MAX_PATH_EVENTS = 5000
+
+
+def excess_path(
+    trades: list[TradeRecord],
+    bars_by_symbol: dict[str, pd.DataFrame],
+    bench: BenchmarkIndex | None,
+    hold: int,
+) -> list[dict[str, float]] | None:
+    """Mean hedged excess return from entry to each day of the hold.
+
+    Uses the independent (non-overlapping) events, each marked as if closed on
+    that day: same entry, costs, borrow and beta hedge as the trade, so the
+    last point equals the trade's own excess. The band is mean +/- 1.96
+    standard errors across events (approximate: events on the same dates are
+    correlated, so the true band is wider).
+    """
+    if bench is None or hold < 2:
+        return None
+    indep = [t for t in select_non_overlapping_trades(trades) if t.excess_return_pct is not None]
+    if len(indep) < MIN_INDEPENDENT_FOR_INFERENCE:
+        return None
+    if len(indep) > MAX_PATH_EVENTS:
+        step = len(indep) / MAX_PATH_EVENTS
+        indep = [indep[int(k * step)] for k in range(MAX_PATH_EVENTS)]
+    paths = np.full((len(indep), hold), np.nan)
+    cache: dict[str, tuple[dict[date, int], list[date], np.ndarray]] = {}
+    for r, t in enumerate(indep):
+        if t.symbol not in cache:
+            f = bars_by_symbol.get(t.symbol)
+            if f is None or f.empty:
+                continue
+            f = f.sort_index()
+            ds = [_as_date(d) for d in f.index]
+            cache[t.symbol] = ({d: i for i, d in enumerate(ds)}, ds, _col(f, "close"))
+        if t.symbol not in cache:
+            continue
+        pos, ds, closes = cache[t.symbol]
+        start = pos.get(t.entry_date)
+        if start is None:
+            continue
+        per_side = t.cost_bps / 2.0 / 10_000.0
+        for k in range(1, hold + 1):
+            j = start + k - 1
+            if j >= len(ds) or ds[j] > t.exit_date:
+                break
+            px = closes[j]
+            if not (np.isfinite(px) and px > 0):
+                continue
+            net = (
+                side_gross_return(t.side, t.entry_price, float(px))
+                - 2.0 * per_side
+                - borrow_cost_frac(t.side, k)
+            )
+            ex = hedged_excess(t.side, net, bench.window_return(t.entry_date, ds[j]), t.hedge_beta)
+            if ex is not None:
+                paths[r, k - 1] = ex
+    out = []
+    for k in range(hold):
+        col = paths[:, k]
+        col = col[np.isfinite(col)]
+        if len(col) < MIN_INDEPENDENT_FOR_INFERENCE:
+            continue
+        mean = float(col.mean())
+        se = float(col.std(ddof=1) / np.sqrt(len(col)))
+        out.append(
+            {"day": k + 1, "mean": mean, "ci_low": mean - 1.96 * se,
+             "ci_high": mean + 1.96 * se, "n": float(len(col))}
+        )
+    return out or None
 
 
 def cost_summary(

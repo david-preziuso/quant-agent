@@ -25,13 +25,18 @@ History:
       half-spread plus square-root market impact for a $1M trade, from the
       stock's trailing 20-day volatility and dollar volume, never less than
       the plan's flat cost (5 bps a side). 12-1 month momentum feature.
+  8 - Fixes point-in-time membership: an index stock that was never a member
+      during the test window is never traded in it (14 such tickers were
+      traded throughout, some reused by unrelated thinly traded securities).
+      Realistic-cost tests skip trades in stocks with under $5M of average
+      daily dollar volume. Records the daily excess-return path.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-METHODOLOGY_VERSION = 7
+METHODOLOGY_VERSION = 8
 
 
 def methodology_version(metrics: dict[str, Any] | None) -> int:

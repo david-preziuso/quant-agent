@@ -151,6 +151,10 @@ def observe_symbol(
     n = len(frame)
     opens = pd.to_numeric(frame["open"], errors="coerce").to_numpy(dtype=float)
     mask = rules_mask(frame, spec.conditions, spec.logic)
+    if spec.cost_model == "REALISTIC":
+        from app.services.transaction_costs import tradable_mask
+
+        mask &= tradable_mask(frame)
     for i in np.flatnonzero(mask):
         i = int(i)
         d = dates[i]
