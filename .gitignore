@@ -18,3 +18,10 @@ postgres_data/
 .vscode/
 /exports/
 backend/exports/
+
+# Local-only files
+.env.*
+!.env.example
+.claude/
+*.tsbuildinfo
+frontend/app/zz-*/
