@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -18,7 +18,12 @@ from app.db.models import ResearchRun
 from app.db.session import AsyncSessionLocal
 from app.logging_config import get_logger
 from app.schemas.agents import CreateResearchRunRequest
-from app.schemas.domain import ResearchRunState, ResearchTrigger
+from app.schemas.domain import (
+    ACTIVE_RUN_STALE_AFTER,
+    ACTIVE_RUN_STATES,
+    ResearchRunState,
+    ResearchTrigger,
+)
 from app.services import research_runs as svc
 
 logger = get_logger(__name__)
@@ -30,19 +35,6 @@ _LAST_EXECUTION: dict[str, Any] = {
     "last_run_status": None,
     "last_run_time": None,
     "last_skip_reason": None,
-}
-
-ACTIVE_RUN_STALE_AFTER = timedelta(hours=6)
-
-_ACTIVE_STATES = {
-    ResearchRunState.PENDING.value,
-    ResearchRunState.MONITORING.value,
-    ResearchRunState.OPPORTUNITIES_DETECTED.value,
-    ResearchRunState.HYPOTHESES_GENERATED.value,
-    ResearchRunState.RESEARCH_PLANNED.value,
-    ResearchRunState.BACKTESTING.value,
-    ResearchRunState.EVALUATING.value,
-    ResearchRunState.REPORTING.value,
 }
 
 
@@ -81,7 +73,7 @@ async def has_active_or_today_scheduled_run(*, include_today: bool = True) -> bo
         active = await session.scalar(
             select(ResearchRun.id)
             .where(
-                ResearchRun.state.in_(_ACTIVE_STATES),
+                ResearchRun.state.in_(ACTIVE_RUN_STATES),
                 ResearchRun.started_at >= fresh_after,
             )
             .limit(1)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -27,6 +27,23 @@ class ResearchRunState(StrEnum):
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     REJECTED = "REJECTED"
+
+
+# Run states that mean "still executing".
+ACTIVE_RUN_STATES = frozenset(
+    {
+        ResearchRunState.PENDING.value,
+        ResearchRunState.MONITORING.value,
+        ResearchRunState.OPPORTUNITIES_DETECTED.value,
+        ResearchRunState.HYPOTHESES_GENERATED.value,
+        ResearchRunState.RESEARCH_PLANNED.value,
+        ResearchRunState.BACKTESTING.value,
+        ResearchRunState.EVALUATING.value,
+        ResearchRunState.REPORTING.value,
+    }
+)
+# A run still "active" after this long was abandoned (crash, killed process).
+ACTIVE_RUN_STALE_AFTER = timedelta(hours=6)
 
 
 class ResearchTrigger(StrEnum):

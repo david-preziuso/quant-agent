@@ -64,6 +64,8 @@ async def _existing_fingerprints(
         if not fp:
             continue
         status = str(payload.get("execution_status") or "").upper()
+        if status == "FAILED":
+            continue  # its run died before the experiment was evaluated
         if child_id is not None or status in {"RUNNING", "COMPLETED"}:
             found.add(str(fp))
     return found

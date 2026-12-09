@@ -73,6 +73,18 @@ async def execute_research_run(session: AsyncSession, run_id: UUID) -> ResearchR
     if run is None:
         raise ValueError(f"Research run {run_id} not found")
 
+    from app.services.followup.queue import release_orphaned_running_items
+
+    # Follow-ups left RUNNING by a failed or abandoned run would otherwise
+    # block similar follow-ups forever.
+    released = await release_orphaned_running_items(session)
+    if released:
+        logger.info(
+            "orphaned_followups_released",
+            count=len(released),
+            queue_item_ids=[str(r.id) for r in released],
+        )
+
     meta = run.metadata_ or {}
     universe = meta.get("universe") or get_universe_symbols()
     lookback_days = int(meta.get("lookback_days", 252))
