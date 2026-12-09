@@ -75,6 +75,32 @@ def get_sector_map(path: Path | None = None) -> dict[str, str]:
         return {}
 
 
+# Smallest sector worth testing a rule across.
+MIN_SECTOR_SIZE = 5
+
+
+def sector_universe(
+    symbol: str, sectors: dict[str, str] | None = None
+) -> tuple[list[str], str] | None:
+    """The stock's GICS sector as a test universe (stock first) and its label.
+
+    None when the stock has no sector data or the sector is too small. Used so
+    a rule is tested across a sector instead of on one stock, where there are
+    too few independent events for the result to mean much.
+    """
+    if sectors is None:
+        sectors = get_sector_map()
+    sectors = {k.upper(): v for k, v in sectors.items()}
+    sym = symbol.upper()
+    sector = sectors.get(sym)
+    if not sector:
+        return None
+    peers = sorted(s for s, sec in sectors.items() if sec == sector and s != sym)
+    if len(peers) + 1 < MIN_SECTOR_SIZE:
+        return None
+    return [sym, *peers], f"{sector} sector ({len(peers) + 1} stocks)"
+
+
 # --------------------------------------------------------------------------
 # Point-in-time index membership (survivorship-bias control)
 # --------------------------------------------------------------------------

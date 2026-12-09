@@ -34,6 +34,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.universe import MIN_SECTOR_SIZE, sector_universe
 from app.schemas.domain import (
     AnomalyType,
     ConditionOperator,
@@ -57,7 +58,6 @@ RELEVANCE_WEIGHT = 0.35
 # At most this many whole-market (500-stock) experiments per batch: they are
 # the slowest to backtest (about a minute each).
 MAX_MARKET_WIDE_PER_BATCH = 2
-MIN_SECTOR_SIZE = 5
 
 # Feature -> key in anomaly/opportunity supporting_metrics.
 _METRIC_KEY = {
@@ -407,11 +407,9 @@ def _scopes(
     symbol: str, sectors: dict[str, str]
 ) -> list[tuple[str, list[str], str]]:
     out: list[tuple[str, list[str], str]] = []
-    sector = sectors.get(symbol)
-    if sector:
-        peers = sorted(s for s, sec in sectors.items() if sec == sector and s != symbol)
-        if len(peers) + 1 >= MIN_SECTOR_SIZE:
-            out.append(("sector", [symbol, *peers], f"{sector} sector ({len(peers) + 1} stocks)"))
+    in_sector = sector_universe(symbol, sectors)
+    if in_sector:
+        out.append(("sector", *in_sector))
     if len(sectors) >= MIN_SECTOR_SIZE:
         others = sorted(s for s in sectors if s != symbol)
         out.append(("market", [symbol, *others], f"S&P 500 ({len(others) + 1} stocks)"))

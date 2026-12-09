@@ -12,6 +12,7 @@ from app.schemas.domain import (
     RecommendedResearch,
     SignalCondition,
 )
+from app.services.universe import sector_universe
 
 
 def _flip_hypothesis_type(parent: Hypothesis) -> HypothesisType:
@@ -84,7 +85,8 @@ def build_child_hypothesis_from_recommendation(
     Build a generation+1 child hypothesis from a follow-up recommendation.
 
     Preserves root lineage. Does not bypass later consistency validation / memory.
-    Expands asset_universe when the recommendation asks for cross-sectional coverage.
+    Expands asset_universe when the recommendation asks for cross-sectional coverage,
+    and widens a single-stock parent's universe to that stock's sector.
     """
     text = f"{recommendation.research_question} {recommendation.proposed_change}".lower()
     if "momentum" in text and "mean reversion" not in text.split("momentum")[0][-20:]:
@@ -113,6 +115,11 @@ def build_child_hypothesis_from_recommendation(
         asset_universe = list(parent.asset_universe)
 
     title = recommendation.title[:200]
+    # Never follow up on one stock alone: test the rule across its sector.
+    widened = sector_universe(asset_universe[0]) if len(asset_universe) == 1 else None
+    if widened:
+        asset_universe, label = widened
+        title = f"{recommendation.title[:150]} — {label}"
     statement = recommendation.research_question[:1000]
     child = Hypothesis(
         hypothesis_id=uuid4(),
