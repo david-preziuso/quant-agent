@@ -18,7 +18,7 @@ const plexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AI Research Brief · Quant Agent",
+  title: "Research Agent · Quant Lab",
   description:
     "Autonomous multi-agent quantitative research dashboard — monitoring, hypotheses, backtests, and human review.",
 };

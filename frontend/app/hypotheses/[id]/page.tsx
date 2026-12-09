@@ -108,7 +108,7 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
       <div className="space-y-3">
         <div className="text-xs text-ink-500">
           <Link href="/" className="hover:text-ink-300">
-            Brief
+            Overview
           </Link>
           <span className="mx-2">/</span>
           <span className="font-mono text-ink-400">

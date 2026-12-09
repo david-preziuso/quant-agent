@@ -160,7 +160,7 @@ export default async function ReportPage({ params }: PageProps) {
       <header className="space-y-3">
         <div className="text-xs text-ink-500">
           <Link href="/" className="hover:text-ink-300">
-            Brief
+            Overview
           </Link>
           <span className="mx-2">/</span>
           <Link

@@ -2,6 +2,16 @@ import Link from "next/link";
 import type { ResearchRunDetail } from "@/lib/types";
 import { badgeClass, formatDateTime, shortId, stateTone } from "@/lib/format";
 
+/** A full research cycle scans the market; a one-off run executes a fixed
+ *  experiment (a re-test or a pre-registered batch). */
+function runKind(run: ResearchRunDetail): string {
+  const meta = run.metadata ?? {};
+  if (meta.preregistration) return "Pre-registered";
+  if (run.counts.anomalies_detected > 0 || run.counts.assets_analyzed > 0) return "Research cycle";
+  if (meta.note) return "One-off experiment";
+  return "Research cycle";
+}
+
 interface RunListProps {
   runs: ResearchRunDetail[];
 }
@@ -22,9 +32,11 @@ export function RunList({ runs }: RunListProps) {
           <tr className="border-b border-ink-700 text-xs uppercase tracking-wider text-ink-400">
             <th className="py-2 pr-3 font-medium">Run</th>
             <th className="py-2 pr-3 font-medium">State</th>
+            <th className="py-2 pr-3 font-medium">Kind</th>
             <th className="py-2 pr-3 font-medium">Trigger</th>
             <th className="py-2 pr-3 font-medium">Started</th>
-            <th className="py-2 font-medium">Findings</th>
+            <th className="py-2 pr-3 font-medium">Experiments</th>
+            <th className="py-2 font-medium" />
           </tr>
         </thead>
         <tbody>
@@ -35,7 +47,7 @@ export function RunList({ runs }: RunListProps) {
             >
               <td className="py-2.5 pr-3">
                 <Link
-                  href={`/runs/${run.research_run_id}`}
+                  href={`/brief?run=${run.research_run_id}`}
                   className="font-mono text-accent hover:underline"
                 >
                   {shortId(run.research_run_id)}
@@ -48,16 +60,23 @@ export function RunList({ runs }: RunListProps) {
                   {run.state}
                 </span>
               </td>
-              <td className="py-2.5 pr-3 font-mono text-xs text-ink-300">
-                {run.trigger}
+              <td className="py-2.5 pr-3 text-xs text-ink-300">{runKind(run)}</td>
+              <td className="py-2.5 pr-3 font-mono text-xs text-ink-400">
+                {run.trigger.toLowerCase()}
               </td>
               <td className="py-2.5 pr-3 font-mono text-xs text-ink-400">
                 {formatDateTime(run.started_at)}
               </td>
-              <td className="py-2.5 font-mono text-xs text-ink-300">
-                {run.counts.anomalies_detected}a /{" "}
-                {run.counts.hypotheses_generated}h /{" "}
-                {run.counts.promising}p
+              <td className="py-2.5 pr-3 font-mono text-xs text-ink-300">
+                {run.counts.hypotheses_generated}
+                {run.counts.promising ? (
+                  <span className="ml-2 text-accent">{run.counts.promising} promising</span>
+                ) : null}
+              </td>
+              <td className="py-2.5 text-right text-xs">
+                <Link href={`/runs/${run.research_run_id}`} className="text-ink-500 hover:text-ink-200">
+                  pipeline
+                </Link>
               </td>
             </tr>
           ))}

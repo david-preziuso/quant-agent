@@ -8,7 +8,7 @@ export default function NotFound() {
         That resource does not exist or is no longer available.
       </p>
       <Link href="/" className="inline-block text-sm text-accent hover:underline">
-        Back to research brief
+        Back to the overview
       </Link>
     </div>
   );
