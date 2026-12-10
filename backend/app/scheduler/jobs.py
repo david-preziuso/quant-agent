@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -61,11 +61,40 @@ def is_nyse_trading_day(d: date | None = None) -> bool:
         return target.weekday() < 5
 
 
-async def has_active_or_today_scheduled_run(*, include_today: bool = True) -> bool:
-    """Prevent duplicate scheduled cycles on the same local trading day / concurrent runs."""
-    tz = _schedule_tz()
-    today = datetime.now(tz).date()
-    today_start = datetime(today.year, today.month, today.day, tzinfo=tz)
+def _slot_start(d: date) -> datetime:
+    """The scheduled start time on trading day `d`, in the schedule timezone."""
+    settings = get_settings()
+    slot = time(settings.research_schedule_hour, settings.research_schedule_minute)
+    return datetime.combine(d, slot, tzinfo=_schedule_tz())
+
+
+def current_session(now: datetime | None = None) -> tuple[date, datetime]:
+    """The trading session whose daily slot a run starting at `now` belongs to.
+
+    That is the latest NYSE trading day whose slot time has already passed.
+    A run that starts late (the Mac slept through the slot and the job fired
+    after midnight, say) still belongs to the missed day: it neither counts as
+    the next day's run nor is skipped as a non-trading day. Returns the session
+    date and the slot start, which opens that session's dedupe window.
+    """
+    now = (now or datetime.now(timezone.utc)).astimezone(_schedule_tz())
+    d = now.date()
+    for _ in range(15):  # longest NYSE closure is well under two weeks
+        if is_nyse_trading_day(d) and _slot_start(d) <= now:
+            return d, _slot_start(d)
+        d -= timedelta(days=1)
+    raise RuntimeError(f"no NYSE trading session found in the 15 days before {now.date()}")
+
+
+async def has_active_or_today_scheduled_run(
+    *, include_today: bool = True, now: datetime | None = None
+) -> bool:
+    """Prevent concurrent runs and a second scheduled cycle for the same session.
+
+    "Today" is the current trading session (see `current_session`), so a
+    scheduled run counts from its session's slot time, not from midnight.
+    """
+    _, today_start = current_session(now)
     async with AsyncSessionLocal() as session:
         # A run still "active" after this long was abandoned (crash, killed
         # process); it must not block every future cycle.
@@ -113,15 +142,18 @@ def record_skip(reason: str) -> CycleOutcome:
 async def run_scheduled_research_cycle(*, force: bool = False) -> CycleOutcome:
     """Run one scheduled research cycle.
 
-    ``force`` skips the trading-day and once-a-day guards (never the
+    A run belongs to the latest trading session whose slot has passed, so a
+    late start catches up the missed session instead of taking the next one's
+    place, and a weekend or holiday firing only runs if the last session was
+    missed. ``force`` skips the once-per-session guard (never the
     concurrent-run guard). A crashed run is recorded as FAILED (so the
     autopilot circuit breaker sees it) and reported in the outcome.
     """
-    today = local_today()
-    if not force and not is_nyse_trading_day(today):
-        return record_skip(f"not_a_trading_day:{today.isoformat()}")
+    session_date, _ = current_session()
     if await has_active_or_today_scheduled_run(include_today=not force):
-        return record_skip("active_or_already_ran_today")
+        return record_skip(f"active_or_already_ran_for_session:{session_date.isoformat()}")
+    if session_date != local_today():
+        logger.info("scheduled_cycle_catching_up", session_date=session_date.isoformat())
 
     _LAST_EXECUTION["last_skip_reason"] = None
     run_id: UUID | None = None
@@ -187,6 +219,7 @@ def get_scheduler_status() -> dict[str, Any]:
         "autopilot_enabled": settings.autopilot_enabled,
         "autopilot_retests_per_night": settings.autopilot_retests_per_night,
         "local_date_today": today.isoformat(),
+        "current_session_date": current_session()[0].isoformat(),
     }
 
 

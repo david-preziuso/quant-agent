@@ -20,3 +20,6 @@ launchctl bootout "gui/$(id -u)/com.quantagent.autopilot" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$DEST"
 echo "Installed: autopilot runs weekdays at $(printf '%02d:%02d' "$HOUR" "$MINUTE") local time."
 echo "Digests: $BACKEND/exports/autopilot/"
+WAKE_MIN=$(( (10#$HOUR * 60 + 10#$MINUTE + 1440 - 5) % 1440 ))
+echo "To wake the Mac 5 minutes before each run (needs admin; keep it on power if the lid stays closed):"
+printf '  sudo pmset repeat wakeorpoweron MTWRF %02d:%02d:00\n' $(( WAKE_MIN / 60 )) $(( WAKE_MIN % 60 ))
