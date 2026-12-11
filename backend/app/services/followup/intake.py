@@ -19,7 +19,11 @@ from app.logging_config import get_logger
 from app.schemas.domain import AgentActivityStatus, Hypothesis, ResearchType
 from app.services.brief.recommendations import recommendation_from_row
 from app.services.followup import queue as queue_svc
-from app.services.followup.child_hypothesis import build_child_hypothesis_from_recommendation
+from app.services.followup.child_hypothesis import (
+    NO_CHANGE_FROM_PARENT,
+    build_child_hypothesis_from_recommendation,
+    replays_parent,
+)
 from app.services.followup.threads import refresh_thread_stats
 from app.services.hypothesis_validation import validate_hypothesis_consistency
 
@@ -117,6 +121,27 @@ async def intake_followups_for_run(
                 parent=parent,
                 universe_symbols=get_universe_symbols(),
             )
+
+            if replays_parent(child, parent):
+                row.status = "DEFERRED"
+                rec.status = "DEFERRED"
+                rec.deferred_reason = NO_CHANGE_FROM_PARENT
+                await session.flush()
+                await _log(
+                    session,
+                    research_run_id,
+                    event="FOLLOWUP_SKIPPED",
+                    decision="DEFERRED",
+                    input_summary={"queue_item_id": str(row.id)},
+                    output_summary={"reason": NO_CHANGE_FROM_PARENT, "title": child.title},
+                )
+                logger.info(
+                    "followup_skipped_replays_parent",
+                    queue_item_id=str(row.id),
+                    parent_hypothesis_id=str(parent.hypothesis_id),
+                    title=child.title,
+                )
+                continue
 
             opportunity = None
             if child.source_opportunity_id:

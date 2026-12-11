@@ -20,7 +20,11 @@ from app.schemas.domain import (
 from app.services.brief.recommendations import recommendation_from_row
 from app.services.experiment_equivalence import experiment_fingerprint, fingerprints_equivalent
 from app.services.followup import queue as queue_svc
-from app.services.followup.child_hypothesis import build_child_hypothesis_from_recommendation
+from app.services.followup.child_hypothesis import (
+    NO_CHANGE_FROM_PARENT,
+    build_child_hypothesis_from_recommendation,
+    replays_parent,
+)
 from app.services.followup.selection_runner import select_and_queue_followups
 from app.services.universe import get_universe_symbols, sector_universe
 
@@ -296,6 +300,20 @@ async def materialize_same_run_followups(
             # Apply universe / horizons from structured spec
             if spec.get("asset_universe"):
                 child = child.model_copy(update={"asset_universe": list(spec["asset_universe"])})
+
+            if replays_parent(child, parent, spec):
+                row.status = "DEFERRED"
+                rec.status = "DEFERRED"
+                rec.deferred_reason = NO_CHANGE_FROM_PARENT
+                await session.flush()
+                skipped_duplicate += 1
+                logger.info(
+                    "followup_skipped_replays_parent",
+                    queue_item_id=str(row.id),
+                    parent_hypothesis_id=str(parent.hypothesis_id),
+                    title=child.title,
+                )
+                continue
 
             child_dump = child.model_dump(mode="json")
             child_dump["research_type"] = "FOLLOW_UP"

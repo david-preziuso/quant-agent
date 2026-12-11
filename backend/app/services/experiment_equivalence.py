@@ -96,6 +96,36 @@ def fingerprint_from_hypothesis(
     )
 
 
+def tested_rule(payload: dict[str, Any] | None) -> tuple | None:
+    """What a hypothesis actually backtests: entry conditions, side, holding
+    period and the stocks it runs on. Two hypotheses with the same tested rule
+    produce the same result whatever their titles or statements say.
+
+    None when the payload has no signal conditions (nothing comparable).
+    """
+    p = payload or {}
+    conditions = p.get("signal_conditions")
+    if not conditions:
+        return None
+    return (
+        p.get("side") or "LONG",
+        int(p.get("holding_period") or 0),
+        frozenset(
+            (c.get("feature"), c.get("operator"), c.get("value"), c.get("value_high"))
+            for c in conditions
+        ),
+        frozenset(str(s).upper() for s in p.get("asset_universe") or []),
+    )
+
+
+def same_tested_rule(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool | None:
+    """True/False when both rules are known; None when either is not."""
+    ra, rb = tested_rule(a), tested_rule(b)
+    if ra is None or rb is None:
+        return None
+    return ra == rb
+
+
 def fingerprints_equivalent(a: str | None, b: str | None) -> bool:
     return bool(a) and bool(b) and a == b
 
