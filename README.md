@@ -230,7 +230,11 @@ The API process starts APScheduler on boot. By default it runs a full research c
 
 **Trading-day detection:** uses `pandas_market_calendars` (XNYS/NYSE). The job skips Saturdays, Sundays, and NYSE holidays. Early-close days still fire at 5:00 PM ET for the MVP.
 
-**Dedupe:** skips if another research run is already active, or if a `SCHEDULED` run already started that local trading day.
+**Sessions and catch-up:** each run belongs to the latest NYSE trading day whose 5:00 PM slot has passed. A run that starts late (the Mac slept through the slot and woke after midnight, or on the weekend) catches up that missed session instead of being skipped or using up the next day's slot.
+
+**Dedupe:** skips if another research run is already active, or if a `SCHEDULED` run already started since the current session's slot.
+
+**Nightly autopilot on a Mac:** `ops/launchd/install_autopilot.sh` runs the job under `caffeinate` and prints a `sudo pmset repeat wakeorpoweron …` command that wakes the Mac 5 minutes before each run. With the lid closed on battery, macOS can still sleep during a run; it finishes on the next wake.
 
 ```bash
 # Disable scheduled runs

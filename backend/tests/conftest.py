@@ -1,0 +1,22 @@
+"""Shared test setup."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+
+# Tests that run a whole research cycle write its CSV/PDF exports (and the
+# autopilot digest) to settings.export_dir. Point it at a throwaway folder
+# before anything reads the settings, so tests never add files next to the
+# real nightly reports in ./exports.
+_EXPORT_DIR = tempfile.mkdtemp(prefix="quant-agent-test-exports-")
+os.environ["EXPORT_DIR"] = _EXPORT_DIR
+
+from app.config import get_settings  # noqa: E402
+
+get_settings.cache_clear()
+
+
+def pytest_unconfigure(config) -> None:  # noqa: ANN001
+    shutil.rmtree(_EXPORT_DIR, ignore_errors=True)

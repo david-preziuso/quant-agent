@@ -1,13 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Filled in and installed by install_autopilot.sh. Runs one autopilot night
-     at the configured local time on weekdays; the script itself skips market
-     holidays and days that already ran. -->
+     at the configured local time on weekdays; the script itself skips sessions
+     that already ran and catches up one that was missed. caffeinate asks
+     macOS not to sleep while it runs; with the lid closed that holds only on AC power, so on
+     battery a run started in a brief maintenance wake can still pause until
+     the next real wake (it then finishes, and counts for the missed day). -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.quantagent.autopilot</string>
   <key>ProgramArguments</key>
   <array>
+    <string>/usr/bin/caffeinate</string>
+    <string>-i</string>
+    <string>-s</string>
     <string>__BACKEND__/.venv/bin/python</string>
     <string>__BACKEND__/scripts/autopilot.py</string>
   </array>
