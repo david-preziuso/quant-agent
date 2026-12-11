@@ -22,6 +22,7 @@ from app.db.models import (
 from app.logging_config import get_logger
 from app.schemas.agents import MemoryDecision, SimilarityQuery
 from app.schemas.domain import MemoryAction
+from app.services.experiment_equivalence import same_tested_rule
 from app.services.llm import llm_available
 from app.services.methodology import METHODOLOGY_VERSION, is_current
 from app.services.memory_followup import (
@@ -319,9 +320,15 @@ class ResearchMemoryAgent:
         similar_run_ids: list[UUID] = []
 
         threshold = query.similarity_threshold
+        candidate_payload = hypothesis.model_dump(mode="json")
         scored: list[tuple[float, int, UUID, UUID]] = []
         for emb_row, hyp_row in rows:
             sim = cosine_similarity(vector, list(emb_row.embedding or []))
+            if sim >= SKIP_THRESHOLD and same_tested_rule(candidate_payload, hyp_row.payload) is False:
+                # Same words, different experiment (follow-up statements are
+                # often generic templates): never reuse its result or skip this
+                # one as a duplicate. It can still count as related work.
+                sim = min(sim, SKIP_THRESHOLD - 0.001)
             gen = int(getattr(hyp_row, "research_generation", 0) or 0)
             if sim >= threshold:
                 similar_hyp_ids.append(emb_row.hypothesis_id)

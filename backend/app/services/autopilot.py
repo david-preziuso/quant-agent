@@ -41,6 +41,7 @@ from app.db.models import (
 )
 from app.logging_config import get_logger
 from app.schemas.domain import ResearchRunState, ResearchTrigger, ResearchType, ValidationStage
+from app.services.experiment_equivalence import tested_rule
 from app.services.methodology import METHODOLOGY_VERSION, methodology_version
 
 logger = get_logger(__name__)
@@ -97,7 +98,10 @@ async def select_stale_for_retest(session: AsyncSession, limit: int) -> list[dic
     if limit <= 0:
         return []
     # Re-tests already done under the current methodology.
+    # Tracked by id and by the rule itself: one rule often appears under
+    # several titles (follow-ups re-label it), and its result is the same.
     retested: set[str] = set()
+    retested_rules: set[tuple] = set()
     retest_rows = await session.execute(
         select(HypothesisRecord.payload, BacktestResultRecord.metrics)
         .join(BacktestResultRecord, BacktestResultRecord.hypothesis_id == HypothesisRecord.id)
@@ -107,6 +111,8 @@ async def select_stale_for_retest(session: AsyncSession, limit: int) -> list[dic
         src = (payload or {}).get("retest_of")
         if src and methodology_version(metrics) >= METHODOLOGY_VERSION:
             retested.add(str(src))
+            if (rule := tested_rule(payload)) is not None:
+                retested_rules.add(rule)
 
     rows = (
         await session.execute(
@@ -129,6 +135,8 @@ async def select_stale_for_retest(session: AsyncSession, limit: int) -> list[dic
             continue
         if str(h.id) in retested or methodology_version(metrics) >= METHODOLOGY_VERSION:
             continue
+        if tested_rule(h.payload) in retested_rules:
+            continue
         p = (metrics or {}).get("independent_event_excess_pvalue")
         candidates.append(
             {
@@ -147,9 +155,11 @@ async def select_stale_for_retest(session: AsyncSession, limit: int) -> list[dic
     # are loaded only for ideas still in the running.
     out: list[dict[str, Any]] = []
     seen_titles: set[str] = set()
+    seen_rules: set[tuple] = set()
     for c in candidates:
         h = c["hypothesis"]
-        if h.title in seen_titles:
+        rule = tested_rule(h.payload)
+        if h.title in seen_titles or (rule is not None and rule in seen_rules):
             continue
         plan = await session.scalar(
             select(ResearchPlanRecord.payload).where(ResearchPlanRecord.hypothesis_id == h.id)
@@ -157,6 +167,8 @@ async def select_stale_for_retest(session: AsyncSession, limit: int) -> list[dic
         if not plan or plan.get("validation_stage") == ValidationStage.FINAL_HOLDOUT.value:
             continue
         seen_titles.add(h.title)
+        if rule is not None:
+            seen_rules.add(rule)
         out.append({**c, "plan": plan})
         if len(out) >= limit:
             break

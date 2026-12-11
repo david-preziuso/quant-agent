@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from uuid import UUID, uuid4
+from typing import Any
+from uuid import uuid4
 
 from app.schemas.domain import (
     ConditionOperator,
@@ -11,7 +12,9 @@ from app.schemas.domain import (
     HypothesisType,
     RecommendedResearch,
     SignalCondition,
+    ValidationStage,
 )
+from app.services.experiment_equivalence import same_tested_rule
 from app.services.universe import sector_universe
 
 
@@ -145,6 +148,31 @@ def build_child_hypothesis_from_recommendation(
         research_generation=int(parent.research_generation or 0) + 1,
     )
     return child
+
+
+NO_CHANGE_FROM_PARENT = "NO_CHANGE_FROM_PARENT"
+
+
+def replays_parent(
+    child: Hypothesis, parent: Hypothesis, spec: dict[str, Any] | None = None
+) -> bool:
+    """True when the follow-up would backtest exactly what its parent already did.
+
+    A follow-up's title can promise a regime split or an attribution test, but
+    the backtest only sees conditions, side, holding period and universe; when
+    those are unchanged (and the spec asks for no other horizons and no
+    out-of-sample stage) it reproduces the parent's result and adds nothing.
+    """
+    if same_tested_rule(child.model_dump(mode="json"), parent.model_dump(mode="json")) is not True:
+        return False
+    if spec:
+        horizons = [int(h) for h in spec.get("horizons") or []]
+        if horizons and horizons != [int(parent.holding_period)]:
+            return False
+        stage = spec.get("validation_stage")
+        if stage and stage != ValidationStage.DISCOVERY.value:
+            return False
+    return True
 
 
 def next_generation(parent_generation: int) -> int:
