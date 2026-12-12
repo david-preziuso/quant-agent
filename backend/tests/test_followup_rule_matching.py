@@ -192,3 +192,33 @@ def test_retest_picks_one_rule_once_whatever_its_titles():
     first, later, nvda_id, amd_id = asyncio.run(go())
     assert first == {nvda_id, amd_id}
     assert later == {amd_id}
+
+
+def test_retest_skips_rule_already_tested_fresh_under_current_method():
+    """Dec 11: a stale cross-sectional rule was re-tested although the same
+    rule had already been backtested as a new idea under the current method."""
+    old = METHODOLOGY_VERSION - 1
+    rule = {
+        "signal_conditions": [{"feature": "VOLUME_ZSCORE_30D", "operator": "GT", "value": 2.0}],
+        "holding_period": 10,
+        "asset_universe": ["AKAM", "NVDA", "AMD"],
+    }
+
+    async def go():
+        engine, s = await _session()
+        run = _run()
+        s.add(run)
+        await s.flush()
+        stale = await _add(s, run, "Cross-sectional expansion of AKAM-derived rule",
+                           "NEEDS_MORE_RESEARCH", old, p=0.01, payload=rule)
+        before = {c["hypothesis"].id for c in await autopilot.select_stale_for_retest(s, limit=5)}
+        # Same rule, new title, no parent, no retest_of: a fresh idea.
+        await _add(s, run, "Volume-confirmed momentum across semis", "REJECTED",
+                   METHODOLOGY_VERSION, payload={**rule, "asset_universe": ["NVDA", "AMD", "AKAM"]})
+        after = {c["hypothesis"].id for c in await autopilot.select_stale_for_retest(s, limit=5)}
+        await engine.dispose()
+        return before, after, stale.id
+
+    before, after, stale_id = asyncio.run(go())
+    assert before == {stale_id}
+    assert after == set()
