@@ -26,41 +26,33 @@ from app.logging_config import get_logger
 logger = get_logger(__name__)
 
 
-def build_research_graph(session: AsyncSession):
-    """Compile the research workflow state machine with DB-bound nodes."""
+def build_research_graph(session: AsyncSession, *, checkpoint: bool = False):
+    """Compile the research workflow state machine with DB-bound nodes.
 
-    async def followup_intake(state: GraphState) -> GraphState:
-        return await followup_intake_node(state, session)
+    With ``checkpoint`` the session is committed after every node, so a
+    failure in a later node does not roll back the work of earlier ones.
+    """
 
-    async def monitoring(state: GraphState) -> GraphState:
-        return await monitoring_node(state, session)
+    def bind(node):
+        async def run(state: GraphState) -> GraphState:
+            out = await node(state, session)
+            if checkpoint:
+                await session.commit()
+            return out
 
-    async def hypothesis(state: GraphState) -> GraphState:
-        return await hypothesis_node(state, session)
+        return run
 
-    async def memory(state: GraphState) -> GraphState:
-        return await memory_node(state, session)
-
-    async def validation(state: GraphState) -> GraphState:
-        return await validation_node(state, session)
-
-    async def planning(state: GraphState) -> GraphState:
-        return await planning_node(state, session)
-
-    async def backtesting(state: GraphState) -> GraphState:
-        return await backtesting_node(state, session)
-
-    async def critic(state: GraphState) -> GraphState:
-        return await critic_node(state, session)
-
-    async def reporting(state: GraphState) -> GraphState:
-        return await reporting_node(state, session)
-
-    async def complete(state: GraphState) -> GraphState:
-        return await complete_node(state, session)
-
-    async def fail(state: GraphState) -> GraphState:
-        return await fail_node(state, session)
+    followup_intake = bind(followup_intake_node)
+    monitoring = bind(monitoring_node)
+    hypothesis = bind(hypothesis_node)
+    memory = bind(memory_node)
+    validation = bind(validation_node)
+    planning = bind(planning_node)
+    backtesting = bind(backtesting_node)
+    critic = bind(critic_node)
+    reporting = bind(reporting_node)
+    complete = bind(complete_node)
+    fail = bind(fail_node)
 
     def route_after_monitoring(state: GraphState) -> str:
         if state.get("error"):
@@ -145,9 +137,13 @@ async def run_research_cycle(
     lookback_days: int,
     max_hypotheses: int,
     process_followups: bool = False,
+    checkpoint: bool = False,
 ) -> GraphState:
     """Execute the full orchestration graph for one research run."""
-    compiled = build_research_graph(session)
+    compiled = build_research_graph(session, checkpoint=checkpoint)
+    # Lets a step that hit a database error roll back and retry: with
+    # checkpoints only that step's own uncommitted work is lost.
+    session.info["checkpoint"] = checkpoint
     initial = initial_graph_state(
         research_run_id=research_run_id,
         trigger=trigger,
@@ -168,6 +164,9 @@ async def run_research_cycle(
         return final_state
     except Exception as exc:
         logger.exception("research_cycle_failed", research_run_id=str(research_run_id))
+        # A database error leaves the session unusable until rolled back;
+        # without this the run could not even be marked FAILED.
+        await session.rollback()
         fail_state = dict(initial)
         fail_state["error"] = str(exc)
         await fail_node(fail_state, session)  # type: ignore[arg-type]

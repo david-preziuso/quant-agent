@@ -68,7 +68,14 @@ async def create_research_run(
     return run
 
 
-async def execute_research_run(session: AsyncSession, run_id: UUID) -> ResearchRun:
+async def execute_research_run(
+    session: AsyncSession, run_id: UUID, *, checkpoint: bool = False
+) -> ResearchRun:
+    """Run the research graph for ``run_id``.
+
+    With ``checkpoint`` each graph step is committed when it finishes, so a
+    later failure (a dropped database connection, say) keeps earlier work.
+    """
     run = await session.get(ResearchRun, run_id)
     if run is None:
         raise ValueError(f"Research run {run_id} not found")
@@ -99,6 +106,7 @@ async def execute_research_run(session: AsyncSession, run_id: UUID) -> ResearchR
         lookback_days=lookback_days,
         max_hypotheses=max_hypotheses,
         process_followups=process_followups,
+        checkpoint=checkpoint,
     )
 
     # Refresh after graph updates

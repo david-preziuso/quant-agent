@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.orchestration.activity import complete_activity, start_activity, update_run_state
@@ -95,6 +96,12 @@ async def _run_with_retries(
             return result
         except Exception as exc:  # noqa: BLE001 — stub boundary; persist then retry
             last_error = exc
+            if isinstance(exc, SQLAlchemyError) and session.info.get("checkpoint"):
+                # A dropped connection leaves the session unusable until rolled
+                # back. Earlier steps are committed, so this only discards the
+                # failed attempt; keep its activity row for the record.
+                await session.rollback()
+                session.add(activity)
             logger.warning(
                 "agent_step_failed",
                 agent=agent_name,

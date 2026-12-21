@@ -165,10 +165,15 @@ async def run_scheduled_research_cycle(*, force: bool = False) -> CycleOutcome:
             run_id = run.id
             _record_run(run_id, run.state)
             logger.info("scheduled_cycle_started", research_run_id=str(run_id))
-            await svc.execute_research_run(session, run_id)
+            # Each step is committed as it finishes, so a failure late in the
+            # night keeps the work of the steps before it.
+            await svc.execute_research_run(session, run_id, checkpoint=True)
             await session.commit()
             await session.refresh(run)
             _record_run(run_id, run.state)
+            if run.state == ResearchRunState.FAILED.value:
+                logger.error("scheduled_cycle_failed", research_run_id=str(run_id), error=run.error)
+                return CycleOutcome(run_id=run_id, error=run.error or "research run failed")
             logger.info("scheduled_cycle_completed", research_run_id=str(run_id))
             return CycleOutcome(run_id=run_id)
         except Exception as exc:  # noqa: BLE001 — recorded and reported to the caller

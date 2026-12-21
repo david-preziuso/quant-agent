@@ -26,7 +26,7 @@ def main() -> int:
     args = ap.parse_args()
     result = asyncio.run(run_autopilot_cycle(force=args.force))
     print(json.dumps(result, indent=2, default=str))
-    return 0
+    return 1 if result.get("failed") else 0
 
 
 if __name__ == "__main__":
