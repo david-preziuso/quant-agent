@@ -334,7 +334,50 @@ async def _track_forward(session: AsyncSession, notes: list[str]) -> list[str]:
 
 
 async def run_autopilot_cycle(*, force: bool = False) -> dict[str, Any]:
-    """One autopilot night. ``force`` skips the trading-day and once-a-day guards."""
+    """One autopilot night. ``force`` skips the trading-day and once-a-day guards.
+
+    Any night that produces no results is reported (see app/services/alerts.py):
+    a crash, including the database being unreachable, a research cycle that
+    failed, or the circuit breaker refusing to run. Skips that are expected
+    (already ran for this session, autopilot disabled) are not.
+    """
+    from app.services import alerts
+
+    settings = get_settings()
+    try:
+        result = await _run_autopilot_cycle(force=force)
+    except Exception as exc:  # noqa: BLE001 — reported, then the exit code says it failed
+        logger.exception("autopilot_crashed")
+        reason = alerts.describe_failure(exc)
+        note = alerts.alert_failure(
+            settings.export_dir, reason, notify_user=settings.autopilot_notify
+        )
+        return {"failed": reason, "failure_note": str(note)}
+
+    skipped = str(result.get("skipped") or "")
+    if skipped.startswith("circuit_breaker"):
+        reason = (
+            f"Stopped by the circuit breaker ({skipped.split(':', 1)[-1]}). "
+            "No run will start until one succeeds: fix the cause, then run "
+            "scripts/autopilot.py --force."
+        )
+        note = alerts.alert_failure(
+            settings.export_dir, reason, notify_user=settings.autopilot_notify
+        )
+        return {**result, "failed": reason, "failure_note": str(note)}
+    if result.get("research_error"):
+        reason = f"Research cycle failed: {result['research_error']}"[:500]
+        note = alerts.alert_failure(
+            settings.export_dir,
+            reason,
+            f"Re-tests and the digest still ran: {result.get('digest_path')}",
+            notify_user=settings.autopilot_notify,
+        )
+        return {**result, "failed": reason, "failure_note": str(note)}
+    return result
+
+
+async def _run_autopilot_cycle(*, force: bool = False) -> dict[str, Any]:
     from app.db.session import AsyncSessionLocal
     from app.scheduler import jobs
 
@@ -354,7 +397,9 @@ async def run_autopilot_cycle(*, force: bool = False) -> dict[str, Any]:
         notes.append(f"Research cycle failed: {outcome.error}")  # re-tests still run
     run_id = outcome.run_id
     if run_id is None:
-        return {"skipped": outcome.skip_reason or outcome.error or "no_run"}
+        if outcome.error:
+            return {"skipped": "no_run", "research_error": outcome.error}
+        return {"skipped": outcome.skip_reason or "no_run"}
 
     retests: list[dict] = []
     async with AsyncSessionLocal() as session:
@@ -383,4 +428,7 @@ async def run_autopilot_cycle(*, force: bool = False) -> dict[str, Any]:
     path = out_dir / f"{datetime.now(timezone.utc):%Y-%m-%d}-{str(run_id)[:8]}.md"
     path.write_text(digest)
     logger.info("autopilot_complete", research_run_id=str(run_id), digest=str(path))
-    return {"research_run_id": str(run_id), "retests": retests, "digest_path": str(path)}
+    out = {"research_run_id": str(run_id), "retests": retests, "digest_path": str(path)}
+    if outcome.error:
+        out["research_error"] = outcome.error
+    return out

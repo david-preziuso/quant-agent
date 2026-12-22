@@ -87,6 +87,11 @@ class Settings(BaseSettings):
     idea_min_holding_days: int = Field(
         default=20, ge=1, le=60, validation_alias=AliasChoices("IDEA_MIN_HOLDING_DAYS")
     )
+    # Notify (macOS notification + a FAILED note in exports/autopilot) when a
+    # nightly run fails or the circuit breaker stops it.
+    autopilot_notify: bool = Field(
+        default=True, validation_alias=AliasChoices("AUTOPILOT_NOTIFY")
+    )
     autopilot_max_consecutive_failures: int = Field(
         default=3, ge=1, le=20,
         validation_alias=AliasChoices("AUTOPILOT_MAX_CONSECUTIVE_FAILURES"),
