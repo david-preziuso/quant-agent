@@ -222,6 +222,23 @@ def evaluate_evidence_gates(
             detail=f"Mean event excess {mean_ex:.2%}; evidence inconclusive.",
             metrics={"event_mean_excess_return": mean_ex},
         )
+    sector = metrics.sector_comparison or {}
+    if sector and stat.state != GateState.NOT_TESTED:
+        # Reported, not graded: the gate states are part of the methodology version.
+        sector_ex = sector["mean_excess"]
+        note = f" Against its own sector's average stock: {sector_ex:+.2%}"
+        if sector.get("pvalue") is not None:
+            note += f" (p={sector['pvalue']:.3f})"
+        note += "."
+        if sector["market_mean_excess"] > 0 >= sector_ex:
+            flags.append("EDGE_IS_SECTOR_EFFECT")
+            note += " The gain over the market comes from the sector, not from the rule."
+        stat = stat.model_copy(
+            update={
+                "detail": stat.detail + note,
+                "metrics": {**stat.metrics, "sector_mean_excess": sector_ex},
+            }
+        )
     gates.append(stat)
 
     # VALIDATION

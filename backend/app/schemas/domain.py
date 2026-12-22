@@ -464,6 +464,9 @@ class PerformanceMetrics(BaseModel):
     total_trade_count: int | None = None
     stored_trade_count: int | None = None
     sector_breakdown: dict[str, dict[str, float]] | None = None
+    # Excess over the average stock of each trade's own sector, next to the
+    # same trades' excess over SPY (see services/sector_comparison.py).
+    sector_comparison: dict[str, float] | None = None
     universe_survivorship_biased: bool | None = None
     # Point-in-time universe summary: members/former members in window, how many
     # have price data, and the share of member-days covered.

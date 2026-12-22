@@ -282,14 +282,16 @@ async def build_digest(
             lines.append("No experiments were backtested.")
         else:
             lines += [
-                "| Idea | Status | Mean excess / event | p | Side |",
-                "|---|---|---|---|---|",
+                "| Idea | Status | Excess vs market / event | p | Excess vs own sector | p | Side |",
+                "|---|---|---|---|---|---|---|",
             ]
             for h, m in tested:
                 side = (h.payload or {}).get("side", "LONG")
+                sector = m.get("sector_comparison") or {}
                 lines.append(
                     f"| {h.title} | {h.status} | {_pct(m.get('event_mean_excess_return'))} "
-                    f"| {_p(m.get('independent_event_excess_pvalue'))} | {side} |"
+                    f"| {_p(m.get('independent_event_excess_pvalue'))} "
+                    f"| {_pct(sector.get('mean_excess'))} | {_p(sector.get('pvalue'))} | {side} |"
                 )
             promising = [h.title for h, _ in tested if h.status == "PROMISING"]
             lines += [
