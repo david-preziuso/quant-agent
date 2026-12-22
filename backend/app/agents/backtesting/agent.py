@@ -418,6 +418,7 @@ class BacktestingAgent:
                 )
 
         from app.services.robustness import analyze_robustness
+        from app.services.sector_comparison import compare_with_sector
         from app.services.universe import get_sector_map, load_universe
 
         robust = analyze_robustness(
@@ -438,6 +439,9 @@ class BacktestingAgent:
         metrics = metrics.model_copy(
             update={
                 "sector_breakdown": robust["sector_breakdown"] or None,
+                "sector_comparison": compare_with_sector(
+                    analysis_trades, asset_bars, get_sector_map()
+                ),
                 "universe_survivorship_biased": survivorship,
                 "point_in_time_universe": pit,
                 "rolling_windows": robust["rolling_windows"],

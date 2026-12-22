@@ -7,6 +7,7 @@ import { OpportunityCard } from "@/components/OpportunityCard";
 import { ReviewActions } from "@/components/ReviewActions";
 import { ResultEvidence } from "@/components/ResultEvidence";
 import { ScoreSplit } from "@/components/ScoreSplit";
+import { SectorComparison } from "@/components/SectorComparison";
 import { TradingCosts } from "@/components/TradingCosts";
 import { api, ApiError } from "@/lib/api";
 import { primaryBacktestSymbol } from "@/lib/backtestChart";
@@ -241,6 +242,7 @@ export default async function HypothesisDetailPage({ params }: PageProps) {
             symbol={chartSymbol}
           />
           {backtest.metrics ? <TradingCosts metrics={backtest.metrics} /> : null}
+          {backtest.metrics ? <SectorComparison metrics={backtest.metrics} /> : null}
         </section>
       ) : null}
 
