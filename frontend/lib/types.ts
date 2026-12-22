@@ -721,6 +721,7 @@ export interface ForwardRule {
   closed: number;
   withdrawn: number;
   recorded_live: number;
+  scored: number;
   independent_events: number;
   min_independent_events: number;
   mean_excess: number | null;

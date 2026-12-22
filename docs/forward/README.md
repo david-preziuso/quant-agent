@@ -41,3 +41,11 @@ verdict:
 Run the tracker by hand (`--dry-run` rolls back):
 
     cd backend && .venv/bin/python scripts/forward_track.py [--spec path.yaml] [--dry-run]
+
+### Scoring boundary
+
+The window closes at midnight in New York at the **start** of the verdict date. For an inclusive last trading day, choose the following calendar day as the verdict date. The tracker stops fetching bars at that cutoff.
+
+The audit counts include backfills. Only closed signals first recorded strictly before the regular 09:30 New York entry open, with a finite excess return and both exit and recorded closure before the cutoff, enter the score. A missing closure timestamp excludes the result. Changing the frozen rule blocks recording and makes its verdict inconclusive. Use a new name to start a different experiment.
+
+Forward tests use the positive upper tail of the same normal statistic with date-block bootstrap standard error used by historical studies. Historical tests remain two-sided. The displayed 95% interval remains two-sided.

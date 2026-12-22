@@ -62,6 +62,7 @@ function RuleCard({ r }: { r: ForwardRule }) {
         </div>
         <div className="mt-1 text-[11px] text-ink-500">
           {r.independent_events} independent events ({r.min_independent_events} needed).{" "}
+          {r.scored} of {r.closed} closed signals qualified for scoring before overlap removal.{" "}
           {r.verdict_rule}
           {r.withdrawn ? ` ${r.withdrawn} withdrawn signal(s) are not scored.` : ""}
         </div>
