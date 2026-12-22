@@ -53,7 +53,7 @@ function RuleCard({ r }: { r: ForwardRule }) {
         <Figure label="recorded live" value={`${r.recorded_live} / ${r.signals}`} />
         <Figure label="mean excess" value={pct(r.mean_excess)} />
         <Figure label="95% CI" value={r.ci_low == null ? "—" : `${pct(r.ci_low)}..${pct(r.ci_high)}`} />
-        <Figure label="p (one-sided)" value={r.pvalue == null ? "—" : r.pvalue.toFixed(3)} />
+        <Figure label="p (two-sided)" value={r.pvalue == null ? "—" : r.pvalue.toFixed(3)} />
         <Figure label="hit rate" value={r.hit_rate == null ? "—" : fmtPct(r.hit_rate)} />
       </div>
       <div>

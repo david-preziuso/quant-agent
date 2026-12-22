@@ -3,6 +3,7 @@ import type {
   CreateResearchRunResponse,
   ExperimentHistoryResponse,
   Overview,
+  PaperScorecard,
   HumanReviewAction,
   HumanReviewResponse,
   Hypothesis,
@@ -88,6 +89,10 @@ export const api = {
 
   getOverview(): Promise<Overview> {
     return request<Overview>("/api/v1/overview");
+  },
+
+  getPaperScorecard(): Promise<PaperScorecard> {
+    return request<PaperScorecard>("/api/v1/paper-scorecard");
   },
 
   listExperiments(limit = 1000): Promise<ExperimentHistoryResponse> {

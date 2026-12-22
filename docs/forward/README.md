@@ -8,16 +8,19 @@ entry, close exit, costs, borrow fee, beta hedge to the benchmark).
 Rules for a spec:
 
 - Write it **before** `tracking_start`, and commit it. Signals recorded before
-  their entry date count as *live*; the Overview shows how many were backfilled.
+  their entry date (New York time) count as *live*; the Overview shows how many were backfilled.
 - Do not edit a spec once tracking has started. Every recorded signal carries a
   hash of the frozen fields; an edit is flagged on the Overview and in the digest.
   To change a rule, write a new spec with a new `name`.
 - The verdict is decided once, on `verdict.date`, never earlier: PASSED needs a
-  positive mean excess on non-overlapping events, a one-sided block-bootstrap
+  positive mean excess on non-overlapping events, a two-sided block-bootstrap
   p-value below `max_pvalue`, and at least `min_independent_events` of them.
+  (It is the same p-value the backtests use. Because the mean must also be
+  positive, `max_pvalue: 0.05` amounts to a 2.5% one-sided bar.)
   Otherwise FAILED, or INCONCLUSIVE when the sample is too small.
 
-Only `*.yaml` files in this folder are tracked. Example:
+Only `*.yaml` files in this folder are tracked; `drafts/` holds unproven
+candidates that are not. Example:
 
 ```yaml
 name: sector-laggard-long-20d          # unique, never reused
@@ -41,3 +44,36 @@ verdict:
 Run the tracker by hand (`--dry-run` rolls back):
 
     cd backend && .venv/bin/python scripts/forward_track.py [--spec path.yaml] [--dry-run]
+
+## Paper ledger
+
+After tracking, the autopilot appends every new call and result to
+`EXPORT_DIR/paper/ledger.jsonl` (`backend/app/services/paper_ledger.py`). Each
+line carries the hash of the line before it. Exits and withdrawals are new
+lines; nothing is rewritten. A call is `live` only if it was exported before
+its entry date. A night that is missed leaves a backfilled call, for good.
+
+    cd backend && .venv/bin/python scripts/paper_ledger.py export
+    cd backend && .venv/bin/python scripts/paper_ledger.py verify [--expect-head HASH] [--against old.jsonl]
+
+`verify` finds any edited, deleted or reordered line. The chain alone cannot show
+that the whole file was not rebuilt later: that needs an earlier head hash or copy
+kept somewhere public. Until the ledger is published, its dates are only our word.
+
+## Paper portfolio
+
+The scorecard page (`/scorecard`) turns the ledger's live calls into a simulated
+book (`backend/app/services/paper_portfolio.py`). No real money, no orders.
+
+| Rule | Value |
+|---|---|
+| Starting capital | $100,000 on the first session a rule is both in the ledger and tracking |
+| Position size | 1/20 of the book's value at the previous close, cut to the cash left; no leverage |
+| Maximum positions | 20, one per stock; when full, a hash of the call decides who gets in |
+| Trades | live calls only; in at the entry day's open, out at the close of the last holding day |
+| Costs | those recorded with the signal; while open, the rule's minimum round trip |
+| Idle cash | earns nothing |
+| Withdrawn calls | before entry: never traded. On or after entry: held to the scheduled exit |
+| Hedging | none in the book; the verdict uses the beta-hedged excess |
+| SPY | bought at the open of the book's first session and held |
+| Random control | every trade copied in a random stock from the same universe (fixed seed); one draw, so it is noisy |

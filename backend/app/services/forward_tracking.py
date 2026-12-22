@@ -20,9 +20,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from bisect import bisect_right
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -42,6 +45,7 @@ WITHDRAWN = "WITHDRAWN"
 # Calendar days of history before the tracking start: enough for 50-day
 # features, 12-1 momentum, the 200-day regime filter and the hedge beta.
 WARMUP_CALENDAR_DAYS = 400
+MARKET_TZ = ZoneInfo("America/New_York")
 
 
 class UniverseSpec(BaseModel):
@@ -58,7 +62,11 @@ class UniverseSpec(BaseModel):
 
 class VerdictSpec(BaseModel):
     """Decided once, on ``date``: the mean forward excess must be positive with
-    a one-sided p-value below ``max_pvalue`` on at least ``min_independent_events``."""
+    a two-sided p-value below ``max_pvalue`` on at least ``min_independent_events``.
+
+    The p-value is the backtests' own (``block_bootstrap_pvalue``). Because the
+    mean must also be positive, ``max_pvalue: 0.05`` is a 2.5% one-sided bar.
+    """
 
     date: date
     min_independent_events: int = Field(ge=10)
@@ -94,6 +102,38 @@ class ForwardSpec(BaseModel):
         """Hash of everything that is frozen: changing any of it shows up as an edit."""
         frozen = self.model_dump(mode="json", exclude={"title", "document"})
         return hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()[:16]
+
+
+# --- live or backfilled -------------------------------------------------------
+
+
+@lru_cache(maxsize=64)
+def _sessions_from(year: int) -> tuple[date, ...]:
+    """NYSE sessions of ``year`` and the start of the next (building a calendar is slow)."""
+    from app.services.market_data import _session_closes
+
+    return tuple(d for d, _ in _session_closes(date(year, 1, 1), date(year + 1, 1, 31)))
+
+
+def entry_session(signal_date: date) -> date:
+    """The NYSE session a signal is entered in: the first one after its signal day."""
+    sessions = _sessions_from(signal_date.year)
+    return sessions[bisect_right(sessions, signal_date)]
+
+
+def market_date(moment: datetime) -> date:
+    """Calendar date in New York (naive datetimes, as SQLite returns, are UTC)."""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(MARKET_TZ).date()
+
+
+def recorded_before_entry(moment: datetime, signal_date: date) -> bool:
+    """True if ``moment`` falls before the signal's entry date: a live call.
+
+    Strictly before: on the entry date itself the open may already have happened.
+    """
+    return market_date(moment) < entry_session(signal_date)
 
 
 def load_specs(folder: Path | None = None) -> list[ForwardSpec]:
@@ -301,7 +341,7 @@ def summarize(
     else:
         verdict = "FAILED"
     fp = spec.fingerprint()
-    live = sum(1 for r in rows if r.entry_date is None or r.first_seen_at.date() <= r.entry_date)
+    live = sum(1 for r in rows if recorded_before_entry(r.first_seen_at, r.signal_date))
     recent = sorted(rows, key=lambda r: (r.signal_date, r.symbol), reverse=True)[:12]
     return {
         "name": spec.name,
@@ -313,7 +353,7 @@ def summarize(
         "verdict_date": v.date.isoformat(),
         "days_to_verdict": max((v.date - today).days, 0),
         "verdict_rule": (
-            f"On {v.date.isoformat()}: mean forward excess > 0 with one-sided p < "
+            f"On {v.date.isoformat()}: mean forward excess > 0 with two-sided p < "
             f"{v.max_pvalue:g} on at least {v.min_independent_events} independent events."
         ),
         "verdict": verdict,
