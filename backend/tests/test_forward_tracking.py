@@ -125,7 +125,7 @@ def _rows(spec, excesses, *, fingerprint=None, start=0):
                 symbol=f"S{(k + start) % 7}", side="LONG", signal_date=d, status=ft.CLOSED,
                 entry_date=d, entry_price=100.0, exit_date=d, exit_price=101.0,
                 net_return=x, benchmark_return=0.0, excess_return=x, hedge_beta=1.0,
-                first_seen_at=datetime(2026, 1, 1),
+                first_seen_at=datetime(2026, 1, 1), closed_at=datetime.combine(d, datetime.min.time()),
             )
         )
     return out
@@ -186,3 +186,49 @@ def test_overview_survives_a_broken_spec(tmp_path):
 
     out = asyncio.run(go())
     assert out["rules"] == [] and "Could not read" in out["error"]
+
+
+def test_backfills_cannot_pass_even_when_profitable():
+    spec = _spec()
+    rows = _rows(spec, [0.02, 0.01] * 10)
+    for row in rows:
+        row.first_seen_at = datetime.combine(row.entry_date, datetime.max.time())
+    result = ft.summarize(spec, rows, today=spec.verdict.date)
+    assert result["recorded_live"] == result["scored"] == result["independent_events"] == 0
+    assert result["closed"] == 20 and result["hit_rate"] is None
+    assert result["verdict"] == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("month,utc_open", [(3, 14), (7, 13)])
+def test_entry_must_be_recorded_strictly_before_new_york_open(month, utc_open):
+    row = _rows(_spec(), [0.1])[0]
+    row.entry_date = date(2026, month, 2)
+    row.first_seen_at = datetime(2026, month, 2, utc_open, 29, tzinfo=timezone.utc)
+    assert ft._live(row)
+    row.first_seen_at = row.first_seen_at.replace(minute=30)
+    assert not ft._live(row)
+
+
+def test_verdict_ignores_late_closures_and_uses_upper_tail():
+    from app.services.event_study import aggregate_event_metrics
+
+    spec = _spec()
+    rows = _rows(spec, [-0.006, 0.014] * 10)
+    two = aggregate_event_metrics([ft._trade(r) for r in rows]).independent_event_excess_pvalue
+    assert 0.05 < two < 0.10
+    original = ft.summarize(spec, rows, today=spec.verdict.date)
+    assert original["verdict"] == "PASSED"
+    assert original["pvalue"] == pytest.approx(two / 2)
+    assert ft._greater_pvalue(-0.004, two) == pytest.approx(1 - two / 2)
+    late = _rows(spec, [-0.99], start=5)[0]
+    late.closed_at = datetime(2027, 6, 1, 4, tzinfo=timezone.utc)
+    next_day = ft.summarize(spec, rows + [late], today=date(2027, 6, 2))
+    for field in ("verdict", "pvalue", "hit_rate", "scored", "mean_excess"):
+        assert next_day[field] == original[field]
+    assert ft.summarize(_spec(holding_period=6), rows, today=spec.verdict.date)["verdict"] == "INCONCLUSIVE"
+
+
+@pytest.mark.asyncio
+async def test_tracker_stops_before_fetching_bars_on_verdict_date():
+    spec = _spec()
+    assert "skipped" in await ft.track_spec(None, spec, today=spec.verdict.date)

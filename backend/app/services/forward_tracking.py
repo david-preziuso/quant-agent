@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, Literal
 
@@ -42,6 +43,7 @@ WITHDRAWN = "WITHDRAWN"
 # Calendar days of history before the tracking start: enough for 50-day
 # features, 12-1 momentum, the 200-day regime filter and the hedge beta.
 WARMUP_CALENDAR_DAYS = 400
+MARKET = ZoneInfo("America/New_York")
 
 
 class UniverseSpec(BaseModel):
@@ -220,6 +222,8 @@ async def record_observations(
     }
     counts = {"new": 0, "closed": 0, "withdrawn": 0, "unchanged": 0}
     fp = spec.fingerprint()
+    if any(row.rule_fingerprint != fp for row in existing.values()):
+        raise ValueError("Frozen rule changed. Use a new rule name before recording signals.")
     for obs in observations:
         row = existing.pop((obs["symbol"], obs["signal_date"]), None)
         if row is None:
@@ -236,6 +240,9 @@ async def record_observations(
         elif row.status == CLOSED or obs == _as_obs(row):
             counts["unchanged"] += 1
         else:
+            if row.status == WITHDRAWN:
+                # A rediscovered signal cannot inherit an earlier observation time.
+                row.first_seen_at = now
             for key, value in obs.items():
                 setattr(row, key, value)
             if obs["status"] == CLOSED:
@@ -277,22 +284,57 @@ def _trade(row: ForwardSignalRecord) -> TradeRecord:
     )
 
 
+def _market_time(stamp: datetime) -> datetime:
+    # SQLite drops the offset on UTC timestamps. PostgreSQL preserves it.
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(MARKET)
+
+
+def _live(row: ForwardSignalRecord) -> bool:
+    if row.entry_date is None:
+        return row.status == OPEN
+    entry = datetime.combine(row.entry_date, time(9, 30), tzinfo=MARKET)
+    return _market_time(row.first_seen_at) < entry
+
+
+def _greater_pvalue(mean: float | None, two_sided: float | None) -> float | None:
+    """Upper tail of the symmetric normal test in event_study.block_bootstrap_pvalue."""
+    if mean is None or two_sided is None:
+        return None
+    return two_sided / 2 if mean >= 0 else 1 - two_sided / 2
+
+
 def summarize(
     spec: ForwardSpec, rows: list[ForwardSignalRecord], *, today: date | None = None
 ) -> dict[str, Any]:
     from app.services.event_study import aggregate_event_metrics
 
-    today = today or date.today()
-    closed = [r for r in rows if r.status == CLOSED]
-    open_rows = [r for r in rows if r.status == OPEN]
-    withdrawn = sum(1 for r in rows if r.status == WITHDRAWN)
-    rows = [r for r in rows if r.status != WITHDRAWN]
-    m = aggregate_event_metrics([_trade(r) for r in closed]) if closed else None
-    mean = m.independent_event_mean_excess if m else None
-    p = m.independent_event_excess_pvalue if m else None
-    indep = m.independent_event_count if m else 0
+    today = today or datetime.now(MARKET).date()
     v = spec.verdict
-    if today < v.date:
+    fp = spec.fingerprint()
+    edited = any(r.rule_fingerprint != fp for r in rows)
+    withdrawn = sum(r.status == WITHDRAWN for r in rows)
+    rows = [r for r in rows if r.status != WITHDRAWN]
+    closed = [r for r in rows if r.status == CLOSED]
+    # The verdict is available at the start of the declared New York date.
+    # A late import cannot add an outcome retroactively, even with an old exit date.
+    scored = [
+        r for r in closed
+        if r.rule_fingerprint == fp and r.signal_date >= spec.tracking_start
+        and r.entry_date is not None and _live(r)
+        and r.exit_date is not None and r.exit_date < v.date
+        and r.closed_at is not None and _market_time(r.closed_at).date() < v.date
+        and r.excess_return is not None and np.isfinite(r.excess_return)
+    ]
+    scored.sort(key=lambda r: (r.signal_date, r.symbol))
+    m = aggregate_event_metrics([_trade(r) for r in scored]) if scored else None
+    mean = m.independent_event_mean_excess if m else None
+    p = _greater_pvalue(mean, m.independent_event_excess_pvalue) if m else None
+    indep = m.independent_event_count if m else 0
+    if edited:
+        verdict = "INCONCLUSIVE"
+    elif today < v.date:
         verdict = "TRACKING"
     elif indep < v.min_independent_events or p is None:
         verdict = "INCONCLUSIVE"
@@ -300,8 +342,6 @@ def summarize(
         verdict = "PASSED"
     else:
         verdict = "FAILED"
-    fp = spec.fingerprint()
-    live = sum(1 for r in rows if r.entry_date is None or r.first_seen_at.date() <= r.entry_date)
     recent = sorted(rows, key=lambda r: (r.signal_date, r.symbol), reverse=True)[:12]
     return {
         "name": spec.name,
@@ -317,18 +357,19 @@ def summarize(
             f"{v.max_pvalue:g} on at least {v.min_independent_events} independent events."
         ),
         "verdict": verdict,
-        "spec_edited": any(r.rule_fingerprint != fp for r in rows),
+        "spec_edited": edited,
         "signals": len(rows),
-        "open": len(open_rows),
+        "open": sum(r.status == OPEN for r in rows),
         "closed": len(closed),
         "withdrawn": withdrawn,
-        "recorded_live": live,
+        "scored": len(scored),
+        "recorded_live": sum(_live(r) for r in rows),
         "independent_events": indep,
         "min_independent_events": v.min_independent_events,
         "mean_excess": mean,
         "all_events_mean_excess": m.event_mean_excess_return if m else None,
         "hit_rate": (
-            float(np.mean([(r.excess_return or 0) > 0 for r in closed])) if closed else None
+            float(np.mean([(r.excess_return or 0) > 0 for r in scored])) if scored else None
         ),
         "pvalue": p,
         "ci_low": m.independent_event_excess_ci_low if m else None,
@@ -423,9 +464,11 @@ async def track_spec(
 ) -> dict[str, Any]:
     from app.services.event_study import BenchmarkIndex
 
-    today = today or date.today()
+    today = today or datetime.now(MARKET).date()
     if today < spec.tracking_start:
         return {"name": spec.name, "skipped": "tracking has not started"}
+    if today >= spec.verdict.date:
+        return {"name": spec.name, "skipped": "verdict window closed"}
     bars, benchmark_frame = await _prepared_bars(session, spec, today, downloader)
     bench_index = (
         BenchmarkIndex(benchmark_frame)
