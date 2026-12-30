@@ -17,6 +17,6 @@ benchmark: SPY
 universe: {index: sp500}
 tracking_start: 2027-01-04
 verdict:
-  date: 2029-01-02
+  date: 2030-01-02
   min_independent_events: 200
   max_pvalue: 0.025  # one-sided

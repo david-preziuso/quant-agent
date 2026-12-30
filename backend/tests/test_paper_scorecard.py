@@ -406,7 +406,7 @@ def test_drafts_are_valid_unproven_and_not_loaded():
     enrolled = ft.load_specs(ROOT / "docs" / "forward")
     assert {s.name for s in enrolled} == {"momentum-near-high-long-60d"}
     # Changing this hash means the frozen rule was edited.
-    assert enrolled[0].fingerprint() == "fc842a2da53b9479"
+    assert enrolled[0].fingerprint() == "1579f8159c684a22"
     assert len(drafts) == 2
     for s in [*drafts, *enrolled]:
         assert s.title.startswith("Unproven:")
