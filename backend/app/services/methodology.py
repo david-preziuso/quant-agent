@@ -30,6 +30,8 @@ History:
       traded throughout, some reused by unrelated thinly traded securities).
       Realistic-cost tests skip trades in stocks with under $5M of average
       daily dollar volume. Records the daily excess-return path.
+      (Later results also record the excess over the stock's own sector. It is
+      reported, not graded, so earlier version-8 verdicts stay comparable.)
 """
 
 from __future__ import annotations

@@ -4,7 +4,9 @@ Autonomous multi-agent platform for quantitative research. It continuously monit
 
 **No live trading or order execution.** Research and human-in-the-loop review only.
 
-Repo: [github.com/20davidprez/quant-agent](https://github.com/20davidprez/quant-agent) · Branch status: all Phases 1–10 are merged into `main`.
+[Case study](https://david-preziuso.github.io/case-studies/quant-agent/) · [Forward scoring](docs/forward/README.md) · [Pre-registered experiments](docs/preregistration/)
+
+Two published experiments illustrate when to stop. The [sector replication](docs/preregistration/2026-12-07-sector-laggard-replication.md) missed its predeclared significance threshold. The [volume breakout short](docs/preregistration/2026-12-08-volume-breakout-short.md) failed in discovery after adjusting the hedge. Neither proceeded to the final holdout.
 
 ---
 
@@ -215,7 +217,7 @@ Every experiment is judged by deterministic **evidence gates**; an idea is label
 | `ROBUSTNESS` | Positive in ≥60% of yearly windows **and** in both bull and bear markets (SPY vs 200-day SMA); volatility regimes and GICS sectors reported |
 | `MULTIPLE_TESTING` | Benjamini–Hochberg FDR (q=0.10) across **every** experiment ever run, plus deflated Sharpe ratio |
 
-Data notes: 15-year default lookback (`BACKTEST_LOOKBACK_YEARS`), dividend-adjusted prices, current-constituent universe (**survivorship-biased** — flagged on every result).
+The default lookback is 15 years (`BACKTEST_LOOKBACK_YEARS`). The case study describes a separate 26-year run with 657 instruments. Current-constituent studies carry survivorship bias. Historical studies can use point-in-time membership from `config/sp500_history.yaml` where sector and price coverage permit.
 
 ### Automatic daily schedule (5:00 PM ET)
 

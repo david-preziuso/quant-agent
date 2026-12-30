@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 from bisect import bisect_left, bisect_right
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -47,7 +47,7 @@ WITHDRAWN = "WITHDRAWN"
 WARMUP_CALENDAR_DAYS = 400
 # A verdict needs signals in at least this many windows of two holding periods.
 MIN_WINDOWS = 4
-MARKET_TZ = ZoneInfo("America/New_York")
+MARKET = ZoneInfo("America/New_York")
 
 
 class UniverseSpec(BaseModel):
@@ -64,14 +64,13 @@ class UniverseSpec(BaseModel):
 
 class VerdictSpec(BaseModel):
     """Decided once, on ``date``: the mean forward excess must be positive with
-    a two-sided p-value below ``max_pvalue`` on at least ``min_independent_events``.
+    a one-sided p-value below ``max_pvalue`` on at least ``min_independent_events``.
 
     ``overlap_grouped_t``: signals are grouped into windows two holding periods
     long, and only the windows count as independent evidence. Holds that overlap
     in time share market moves; the backtests' p-value groups by signal date
     only and passes rules with no effect too often. The method is a field so
-    that it is frozen with the rule. Because the mean must also be positive,
-    ``max_pvalue: 0.05`` is a 2.5% one-sided bar.
+    that it is frozen with the rule.
     """
 
     date: date
@@ -138,15 +137,14 @@ def verdict_window(spec: ForwardSpec, signal_date: date) -> int:
 
 def market_date(moment: datetime) -> date:
     """Calendar date in New York (naive datetimes, as SQLite returns, are UTC)."""
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(MARKET_TZ).date()
+    return _market_time(moment).date()
 
 
 def recorded_before_entry(moment: datetime, signal_date: date) -> bool:
-    """True if ``moment`` falls before the signal's entry date: a live call.
+    """True if ``moment`` falls before the signal's entry date.
 
-    Strictly before: on the entry date itself the open may already have happened.
+    The public ledger's test for a live call. It is a little stricter than the
+    verdict's own ``_live``, which allows the hours before the opening bell.
     """
     return market_date(moment) < entry_session(signal_date)
 
@@ -275,6 +273,8 @@ async def record_observations(
     }
     counts = {"new": 0, "closed": 0, "withdrawn": 0, "unchanged": 0}
     fp = spec.fingerprint()
+    if any(row.rule_fingerprint != fp for row in existing.values()):
+        raise ValueError("Frozen rule changed. Use a new rule name before recording signals.")
     for obs in observations:
         row = existing.pop((obs["symbol"], obs["signal_date"]), None)
         if row is None:
@@ -291,6 +291,9 @@ async def record_observations(
         elif row.status == CLOSED or obs == _as_obs(row):
             counts["unchanged"] += 1
         else:
+            if row.status == WITHDRAWN:
+                # A rediscovered signal cannot inherit an earlier observation time.
+                row.first_seen_at = now
             for key, value in obs.items():
                 setattr(row, key, value)
             if obs["status"] == CLOSED:
@@ -332,6 +335,27 @@ def _trade(row: ForwardSignalRecord) -> TradeRecord:
     )
 
 
+def _market_time(stamp: datetime) -> datetime:
+    # SQLite drops the offset on UTC timestamps. PostgreSQL preserves it.
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(MARKET)
+
+
+def _live(row: ForwardSignalRecord) -> bool:
+    if row.entry_date is None:
+        return row.status == OPEN
+    entry = datetime.combine(row.entry_date, time(9, 30), tzinfo=MARKET)
+    return _market_time(row.first_seen_at) < entry
+
+
+def _greater_pvalue(mean: float | None, two_sided: float | None) -> float | None:
+    """Upper tail of the symmetric t test in event_study.grouped_mean_test."""
+    if mean is None or two_sided is None:
+        return None
+    return two_sided / 2 if mean >= 0 else 1 - two_sided / 2
+
+
 def summarize(
     spec: ForwardSpec, rows: list[ForwardSignalRecord], *, today: date | None = None
 ) -> dict[str, Any]:
@@ -342,24 +366,39 @@ def summarize(
         select_non_overlapping_trades,
     )
 
-    today = today or date.today()
-    closed = [r for r in rows if r.status == CLOSED]
-    open_rows = [r for r in rows if r.status == OPEN]
-    withdrawn = sum(1 for r in rows if r.status == WITHDRAWN)
-    rows = [r for r in rows if r.status != WITHDRAWN]
+    today = today or datetime.now(MARKET).date()
     v = spec.verdict
-    # Decided once: results that arrive after the verdict date change nothing.
-    trades = [_trade(r) for r in closed if r.exit_date <= v.date]
-    m = aggregate_event_metrics(trades) if trades else None
+    fp = spec.fingerprint()
+    edited = any(r.rule_fingerprint != fp for r in rows)
+    withdrawn = sum(r.status == WITHDRAWN for r in rows)
+    rows = [r for r in rows if r.status != WITHDRAWN]
+    closed = [r for r in rows if r.status == CLOSED]
+    # The verdict is available at the start of the declared New York date.
+    # A late import cannot add an outcome retroactively, even with an old exit date.
+    scored = [
+        r for r in closed
+        if r.rule_fingerprint == fp and r.signal_date >= spec.tracking_start
+        and r.entry_date is not None and _live(r)
+        and r.exit_date is not None and r.exit_date < v.date
+        and r.closed_at is not None and _market_time(r.closed_at).date() < v.date
+        and r.excess_return is not None and np.isfinite(r.excess_return)
+    ]
+    scored.sort(key=lambda r: (r.signal_date, r.symbol))
+    m = aggregate_event_metrics([_trade(r) for r in scored]) if scored else None
     mean = m.independent_event_mean_excess if m else None
     indep = m.independent_event_count if m else 0
-    scored = [t for t in select_non_overlapping_trades(trades) if t.excess_return_pct is not None]
-    windows = [verdict_window(spec, t.signal_date) for t in scored]
+    events = select_non_overlapping_trades([_trade(r) for r in scored])
+    windows = [verdict_window(spec, t.signal_date) for t in events]
     p = ci_low = ci_high = None
-    if inference_available(len(scored)):
-        p, ci_low, ci_high = grouped_mean_test([t.excess_return_pct for t in scored], windows)
+    if inference_available(len(events)):
+        two_sided, ci_low, ci_high = grouped_mean_test(
+            [t.excess_return_pct for t in events], windows
+        )
+        p = _greater_pvalue(mean, two_sided)
     n_windows = len(set(windows))
-    if today < v.date:
+    if edited:
+        verdict = "INCONCLUSIVE"
+    elif today < v.date:
         verdict = "TRACKING"
     elif indep < v.min_independent_events or n_windows < MIN_WINDOWS or p is None:
         verdict = "INCONCLUSIVE"
@@ -367,8 +406,6 @@ def summarize(
         verdict = "PASSED"
     else:
         verdict = "FAILED"
-    fp = spec.fingerprint()
-    live = sum(1 for r in rows if recorded_before_entry(r.first_seen_at, r.signal_date))
     recent = sorted(rows, key=lambda r: (r.signal_date, r.symbol), reverse=True)[:12]
     return {
         "name": spec.name,
@@ -380,17 +417,18 @@ def summarize(
         "verdict_date": v.date.isoformat(),
         "days_to_verdict": max((v.date - today).days, 0),
         "verdict_rule": (
-            f"On {v.date.isoformat()}: mean forward excess > 0 with two-sided p < "
+            f"On {v.date.isoformat()}: mean forward excess > 0 with one-sided p < "
             f"{v.max_pvalue:g} on at least {v.min_independent_events} non-overlapping events "
             f"in {MIN_WINDOWS} or more separate windows of {2 * spec.holding_period} trading days."
         ),
         "verdict": verdict,
-        "spec_edited": any(r.rule_fingerprint != fp for r in rows),
+        "spec_edited": edited,
         "signals": len(rows),
-        "open": len(open_rows),
+        "open": sum(r.status == OPEN for r in rows),
         "closed": len(closed),
         "withdrawn": withdrawn,
-        "recorded_live": live,
+        "scored": len(scored),
+        "recorded_live": sum(_live(r) for r in rows),
         "independent_events": indep,
         "min_independent_events": v.min_independent_events,
         "windows": n_windows,
@@ -398,7 +436,7 @@ def summarize(
         "mean_excess": mean,
         "all_events_mean_excess": m.event_mean_excess_return if m else None,
         "hit_rate": (
-            float(np.mean([(r.excess_return or 0) > 0 for r in closed])) if closed else None
+            float(np.mean([(r.excess_return or 0) > 0 for r in scored])) if scored else None
         ),
         "pvalue": p,
         "ci_low": ci_low,
@@ -493,9 +531,11 @@ async def track_spec(
 ) -> dict[str, Any]:
     from app.services.event_study import BenchmarkIndex
 
-    today = today or date.today()
+    today = today or datetime.now(MARKET).date()
     if today < spec.tracking_start:
         return {"name": spec.name, "skipped": "tracking has not started"}
+    if today >= spec.verdict.date:
+        return {"name": spec.name, "skipped": "verdict window closed"}
     bars, benchmark_frame = await _prepared_bars(session, spec, today, downloader)
     bench_index = (
         BenchmarkIndex(benchmark_frame)

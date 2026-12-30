@@ -58,7 +58,7 @@ def _row(sym="AAA", signal=D[0], status=ft.OPEN, spec=SPEC, **over) -> ForwardSi
 
 
 def _close(row, *, entry=D[1], exit_=D[3], net=0.018, p0=100.0, p1=102.0):
-    row.status = ft.CLOSED
+    row.status, row.closed_at = ft.CLOSED, night(exit_)
     row.entry_date, row.entry_price, row.exit_date, row.exit_price = entry, p0, exit_, p1
     row.net_return, row.benchmark_return, row.excess_return, row.hedge_beta = net, 0.0, net, 1.0
     return row
@@ -116,9 +116,6 @@ def test_live_means_exported_before_the_entry_date(tmp_path, when, live):
     pl.append_entries(path, [SPEC], [_row()], now=when)
     led = pl.read_ledger(path)
     assert led.ok and led.entries[1]["live"] is live
-    row = _row()
-    row.first_seen_at = when
-    assert ft.summarize(SPEC, [row], today=D[1])["recorded_live"] == int(live)
 
 
 def test_entry_session_skips_weekends_and_holidays():
@@ -409,7 +406,7 @@ def test_drafts_are_valid_unproven_and_not_loaded():
     enrolled = ft.load_specs(ROOT / "docs" / "forward")
     assert {s.name for s in enrolled} == {"momentum-near-high-long-60d"}
     # Changing this hash means the frozen rule was edited.
-    assert enrolled[0].fingerprint() == "a2c69c18d219d6a4"
+    assert enrolled[0].fingerprint() == "fc842a2da53b9479"
     assert len(drafts) == 2
     for s in [*drafts, *enrolled]:
         assert s.title.startswith("Unproven:")
@@ -443,8 +440,8 @@ def test_verdict_does_not_pass_noise_that_stocks_share():
 
 def test_results_after_the_verdict_date_change_nothing():
     spec = _spec(verdict={"date": "2026-01-14", "min_independent_events": 10, "max_pvalue": 0.05})
-    late = _close(_row("AAA", D[6]), entry=D[7], exit_=D[9], net=0.5)
-    s = ft.summarize(spec, [_close(_row("BBB")), late], today=date(2026, 2, 1))
+    late = _close(_row("AAA", D[6], spec=spec), entry=D[7], exit_=D[9], net=0.5)
+    s = ft.summarize(spec, [_close(_row("BBB", spec=spec)), late], today=date(2026, 2, 1))
     assert s["mean_excess"] == 0.018 and s["closed"] == 2 and s["verdict"] == "INCONCLUSIVE"
 
 

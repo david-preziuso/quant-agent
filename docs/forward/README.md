@@ -13,15 +13,14 @@ Rules for a spec:
   hash of the frozen fields; an edit is flagged on the Overview and in the digest.
   To change a rule, write a new spec with a new `name`.
 - The verdict is decided once, on `verdict.date`, never earlier: PASSED needs a
-  positive mean excess on non-overlapping events, a two-sided p-value below
+  positive mean excess on non-overlapping events, a one-sided p-value below
   `max_pvalue`, at least `min_independent_events` of them, and signals in at
   least 4 separate windows. Results after that date change nothing.
 - The p-value (`verdict.method: overlap_grouped_t`) groups signals into windows
   two holding periods long and treats only the windows as independent, using a
-  Student t test. Because the mean must also be positive, `max_pvalue: 0.05` is
-  a 2.5% one-sided bar. The backtests' own p-value groups by signal date only.
+  Student t test. The backtests' own p-value groups by signal date only.
   Simulated with 80 stocks, two years and a 60-day hold, a rule with **no
-  effect** passes this often:
+  effect** passes a one-sided `max_pvalue: 0.025` this often:
 
   | Shared daily movement left after the hedge | Grouped by date (backtests) | This test |
   |---|---|---|
@@ -52,7 +51,7 @@ tracking_start: 2027-01-04
 verdict:
   date: 2028-01-03
   min_independent_events: 100
-  max_pvalue: 0.05
+  max_pvalue: 0.025                     # one-sided
 ```
 
 Run the tracker by hand (`--dry-run` rolls back):
@@ -65,7 +64,8 @@ After tracking, the autopilot appends every new call and result to
 `EXPORT_DIR/paper/ledger.jsonl` (`backend/app/services/paper_ledger.py`). Each
 line carries the hash of the line before it. Exits and withdrawals are new
 lines; nothing is rewritten. A call is `live` only if it was exported before
-its entry date. A night that is missed leaves a backfilled call, for good.
+its entry date, slightly stricter than the verdict, which allows the hours before
+the opening bell. A night that is missed leaves a backfilled call, for good.
 
     cd backend && .venv/bin/python scripts/paper_ledger.py export
     cd backend && .venv/bin/python scripts/paper_ledger.py verify [--expect-head HASH] [--against old.jsonl]
@@ -91,3 +91,11 @@ book (`backend/app/services/paper_portfolio.py`). No real money, no orders.
 | Hedging | none in the book; the verdict uses the beta-hedged excess |
 | SPY | bought at the open of the book's first session and held |
 | Random control | every trade copied in a random stock from the same universe (fixed seed); one draw, so it is noisy |
+
+### Scoring boundary
+
+The window closes at midnight in New York at the **start** of the verdict date. For an inclusive last trading day, choose the following calendar day as the verdict date. The tracker stops fetching bars at that cutoff.
+
+The audit counts include backfills. Only closed signals first recorded strictly before the regular 09:30 New York entry open, with a finite excess return and both exit and recorded closure before the cutoff, enter the score. A missing closure timestamp excludes the result. Changing the frozen rule blocks recording and makes its verdict inconclusive. Use a new name to start a different experiment.
+
+Forward tests use the positive upper tail of the window-grouped t statistic described above. Historical tests keep the date-block bootstrap and remain two-sided. The displayed 95% interval remains two-sided.

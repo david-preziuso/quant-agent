@@ -19,4 +19,4 @@ tracking_start: 2027-01-04
 verdict:
   date: 2029-01-02
   min_independent_events: 200
-  max_pvalue: 0.05
+  max_pvalue: 0.025  # one-sided

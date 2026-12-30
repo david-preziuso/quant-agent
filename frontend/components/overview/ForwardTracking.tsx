@@ -53,7 +53,7 @@ function RuleCard({ r }: { r: ForwardRule }) {
         <Figure label="recorded live" value={`${r.recorded_live} / ${r.signals}`} />
         <Figure label="mean excess" value={pct(r.mean_excess)} />
         <Figure label="95% CI" value={r.ci_low == null ? "—" : `${pct(r.ci_low)}..${pct(r.ci_high)}`} />
-        <Figure label="p (two-sided)" value={r.pvalue == null ? "—" : r.pvalue.toFixed(3)} />
+        <Figure label="p (one-sided)" value={r.pvalue == null ? "—" : r.pvalue.toFixed(3)} />
         <Figure label="hit rate" value={r.hit_rate == null ? "—" : fmtPct(r.hit_rate)} />
       </div>
       <div>
@@ -63,6 +63,7 @@ function RuleCard({ r }: { r: ForwardRule }) {
         <div className="mt-1 text-[11px] text-ink-500">
           {r.independent_events} independent events ({r.min_independent_events} needed) in{" "}
           {r.windows} separate windows ({r.min_windows} needed).{" "}
+          {r.scored} of {r.closed} closed signals qualified for scoring before overlap removal.{" "}
           {r.verdict_rule}
           {r.withdrawn ? ` ${r.withdrawn} withdrawn signal(s) are not scored.` : ""}
         </div>

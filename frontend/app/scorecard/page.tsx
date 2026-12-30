@@ -58,7 +58,7 @@ function Verdicts({ rules }: { rules: PaperScorecard["rules"] }) {
               {r.verdict_rule} So far: {r.independent_events} non-overlapping events in{" "}
               {r.windows} windows, mean hedged excess{" "}
               {pct(r.mean_excess)}
-              {r.pvalue == null ? "" : `, two-sided p ${r.pvalue.toFixed(3)}`}. Interim numbers decide nothing.
+              {r.pvalue == null ? "" : `, one-sided p ${r.pvalue.toFixed(3)}`}. Interim numbers decide nothing.
             </p>
             {r.spec_edited ? (
               <p className="text-xs text-red-300">This rule was edited after tracking started.</p>

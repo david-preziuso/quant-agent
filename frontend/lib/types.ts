@@ -143,6 +143,17 @@ export interface PerformanceMetrics {
   mean_cost_bps_per_side?: number | null;
   flat_cost_bps_per_side?: number | null;
   flat_cost_event_mean_excess?: number | null;
+  // Excess over the average stock of each trade's own sector (absent on older
+  // results, and when the test does not cover the sector).
+  sector_comparison?: {
+    mean_excess: number;
+    market_mean_excess: number;
+    event_count: number;
+    coverage: number;
+    pvalue?: number;
+    ci_low?: number;
+    ci_high?: number;
+  } | null;
 }
 
 export interface EquityPoint {
@@ -710,6 +721,7 @@ export interface ForwardRule {
   closed: number;
   withdrawn: number;
   recorded_live: number;
+  scored: number;
   independent_events: number;
   min_independent_events: number;
   windows: number;
