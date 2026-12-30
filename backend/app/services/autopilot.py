@@ -323,6 +323,7 @@ async def build_digest(
 async def _track_forward(session: AsyncSession, notes: list[str]) -> list[str]:
     """Record new signals of every frozen rule; returns the digest section."""
     from app.services.forward_tracking import digest_lines, forward_overview, track_all
+    from app.services.paper_ledger import digest_line, export_ledger
 
     try:
         results = await track_all(session)
@@ -332,7 +333,19 @@ async def _track_forward(session: AsyncSession, notes: list[str]) -> list[str]:
         notes.append(f"Forward tracking failed: {exc}")
         logger.exception("autopilot_forward_tracking_failed")
         return []
-    return digest_lines(results, summaries)
+    lines = digest_lines(results, summaries)
+    try:
+        # Calls count as live only if they are exported before their entry date,
+        # so this has to happen the same night.
+        exported = await export_ledger(session)
+    except Exception as exc:  # noqa: BLE001 — the ledger must not fail the night
+        await session.rollback()
+        notes.append(f"Paper ledger export failed: {exc}")
+        logger.exception("autopilot_paper_ledger_failed")
+        return lines
+    if exported is not None:
+        lines.append(digest_line(exported))
+    return lines
 
 
 async def run_autopilot_cycle(*, force: bool = False) -> dict[str, Any]:

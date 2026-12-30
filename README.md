@@ -306,6 +306,8 @@ Without `OPENAI_API_KEY`, agents use deterministic fallbacks so the full pipelin
 | `GET` | `/api/v1/hypotheses?runId=` | Hypothesis artifacts |
 | `POST` | `/api/v1/hypotheses/{id}/review` | HITL review |
 | `GET` | `/api/v1/reports/{id}` | Research report |
+| `GET` | `/api/v1/forward-tracking` | Frozen rules tracked forward |
+| `GET` | `/api/v1/paper-scorecard` | Paper-trading scorecard (simulated; no orders) |
 | `GET` | `/api/v1/scheduler/status` | Scheduler health / next run |
 | `GET` | `/api/v1/health` | Health check |
 

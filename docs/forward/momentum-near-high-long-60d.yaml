@@ -1,0 +1,22 @@
+# ENROLLED 2026-12-29, chosen by the project owner. Do not edit after
+# tracking_start. UNPROVEN: motivated by published work on momentum
+# (Jegadeesh and Titman 1993) and the 52-week high (George and Hwang 2004).
+# No test of this exact rule is written up in this repo; the thresholds are
+# round numbers, not tuned.
+name: momentum-near-high-long-60d
+title: "Unproven: momentum near the 52-week high (12-1 month > 30%, within 5% of high; 60d hold)"
+conditions:
+  - {feature: MOMENTUM_12_1, operator: GT, value: 0.30}
+  - {feature: DIST_52W_HIGH, operator: GT, value: -0.05}
+logic: AND
+side: LONG
+holding_period: 60
+transaction_cost_bps: 5.0
+cost_model: REALISTIC
+benchmark: SPY
+universe: {index: sp500}
+tracking_start: 2027-01-04
+verdict:
+  date: 2030-01-02
+  min_independent_events: 200
+  max_pvalue: 0.025  # one-sided

@@ -34,3 +34,11 @@ async def get_forward_tracking(db: AsyncSession = Depends(get_db)) -> dict[str, 
     from app.services.forward_tracking import forward_overview
 
     return await forward_overview(db)
+
+
+@router.get("/paper-scorecard")
+async def get_paper_scorecard(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Simulated book of the ledger's live calls. Paper only: no orders, no money."""
+    from app.services.paper_scorecard import build_scorecard
+
+    return await build_scorecard(db)

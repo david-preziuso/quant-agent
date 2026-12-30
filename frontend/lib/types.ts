@@ -724,6 +724,8 @@ export interface ForwardRule {
   scored: number;
   independent_events: number;
   min_independent_events: number;
+  windows: number;
+  min_windows: number;
   mean_excess: number | null;
   all_events_mean_excess: number | null;
   hit_rate: number | null;
@@ -737,4 +739,89 @@ export interface ForwardRule {
 export interface ForwardTracking {
   rules: ForwardRule[];
   error: string | null;
+}
+
+/** One call from the append-only paper ledger. */
+export interface PaperCall {
+  rule: string;
+  rule_title: string;
+  symbol: string;
+  side: "LONG" | "SHORT";
+  status: "OPEN" | "CLOSED" | "WITHDRAWN";
+  /** Exported before its entry date. */
+  live: boolean;
+  signal_date: string;
+  exported_at: string;
+  entry_date: string;
+  entry_price: number | null;
+  exit_date: string | null;
+  exit_price: number | null;
+  net_return: number | null;
+  excess_return: number | null;
+  withdrawn_at: string | null;
+  in_book: boolean;
+  not_in_book_because: string | null;
+  book_return: number | null;
+  book_exit_date: string | null;
+}
+
+export interface PaperPoint {
+  date: string;
+  value: number;
+  daily_return: number;
+  drawdown: number;
+  invested: number;
+  spy: number;
+  control: number;
+}
+
+export interface PaperStats {
+  value: number;
+  total_return: number;
+  max_drawdown: number;
+}
+
+export interface PaperRecord {
+  closed: number;
+  wins: number;
+  losses: number;
+  mean_net_return: number | null;
+  best: number | null;
+  worst: number | null;
+}
+
+export interface PaperScorecard {
+  generated_at: string;
+  disclaimer: string;
+  error: string | null;
+  ledger: {
+    ok: boolean;
+    entries: number;
+    head: string | null;
+    problems: string[];
+    live_calls: number;
+    backfilled_calls: number;
+    not_exported: number;
+  };
+  rules: (Omit<ForwardRule, "recent"> & { spec_removed: boolean })[];
+  portfolio: {
+    rules: {
+      starting_capital: number;
+      max_positions: number;
+      idle_cash_rate: number;
+      control_seed: number;
+    };
+    start: string | null;
+    as_of: string | null;
+    series: PaperPoint[];
+    book: PaperStats & { trades: number; open_positions: number; average_invested: number };
+    spy: PaperStats;
+    control: PaperStats & { trades: number };
+    not_traded: Record<string, number>;
+  } | null;
+  record: PaperRecord;
+  backfilled_record: PaperRecord;
+  open_calls: PaperCall[];
+  closed_calls: PaperCall[];
+  withdrawn_calls: PaperCall[];
 }

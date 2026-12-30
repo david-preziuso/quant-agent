@@ -3,7 +3,7 @@ import Link from "next/link";
 export function SiteHeader() {
   return (
     <header className="border-b border-ink-800/90 bg-ink-950/80 backdrop-blur-[2px]">
-      <div className="mx-auto flex max-w-workspace items-center justify-between gap-4 px-4 py-4 sm:px-6">
+      <div className="mx-auto flex max-w-workspace flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-4 sm:px-6">
         <Link href="/" className="group ql-focus rounded-sm">
           <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-accent">
             Quant Lab
@@ -18,6 +18,9 @@ export function SiteHeader() {
           </Link>
           <Link href="/history" className="ql-focus rounded-sm hover:text-ink-100">
             Experiments
+          </Link>
+          <Link href="/scorecard" className="ql-focus rounded-sm hover:text-ink-100">
+            Scorecard
           </Link>
           <Link href="/brief" className="ql-focus rounded-sm hover:text-ink-100">
             Latest run

@@ -1,0 +1,20 @@
+# DRAFT, NOT ENROLLED. UNPROVEN: stopped at Stage A of its pre-registration
+# (2026-12-08: mean excess -0.06% per event in the discovery window).
+name: volume-breakout-short-10d
+title: "Unproven: volume breakout short (volume z > 2 on a day up more than 2%; 10d hold)"
+document: docs/preregistration/2026-12-08-volume-breakout-short.md
+conditions:
+  - {feature: VOLUME_ZSCORE_30D, operator: GT, value: 2.0}
+  - {feature: RETURN_1D, operator: GT, value: 0.02}
+logic: AND
+side: SHORT
+holding_period: 10
+transaction_cost_bps: 5.0
+cost_model: REALISTIC
+benchmark: SPY
+universe: {index: sp500}
+tracking_start: 2027-01-04
+verdict:
+  date: 2029-01-02
+  min_independent_events: 300
+  max_pvalue: 0.025  # one-sided

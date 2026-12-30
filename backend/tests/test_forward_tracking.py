@@ -210,11 +210,13 @@ def test_entry_must_be_recorded_strictly_before_new_york_open(month, utc_open):
 
 
 def test_verdict_ignores_late_closures_and_uses_upper_tail():
-    from app.services.event_study import aggregate_event_metrics
+    from app.services.event_study import grouped_mean_test
 
     spec = _spec()
-    rows = _rows(spec, [-0.006, 0.014] * 10)
-    two = aggregate_event_metrics([ft._trade(r) for r in rows]).independent_event_excess_pvalue
+    rows = _rows(spec, [-0.006, -0.006, 0.020, 0.020] * 5)
+    two = grouped_mean_test(
+        [r.excess_return for r in rows], [ft.verdict_window(spec, r.signal_date) for r in rows]
+    )[0]
     assert 0.05 < two < 0.10
     original = ft.summarize(spec, rows, today=spec.verdict.date)
     assert original["verdict"] == "PASSED"

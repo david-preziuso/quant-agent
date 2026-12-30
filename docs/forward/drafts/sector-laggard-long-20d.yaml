@@ -1,0 +1,19 @@
+# DRAFT, NOT ENROLLED. UNPROVEN: this rule failed its pre-registered replication
+# (2026-12-07: mean excess +0.47% per event, p = 0.163, needed p < 0.05).
+name: sector-laggard-long-20d
+title: "Unproven: sector laggard long (20d return more than 10 points below sector; 20d hold)"
+document: docs/preregistration/2026-12-07-sector-laggard-replication.md
+conditions:
+  - {feature: SECTOR_REL_RETURN_20D, operator: LT, value: -0.10}
+logic: AND
+side: LONG
+holding_period: 20
+transaction_cost_bps: 5.0
+cost_model: REALISTIC
+benchmark: SPY
+universe: {index: sp500}
+tracking_start: 2027-01-04
+verdict:
+  date: 2029-01-02
+  min_independent_events: 200
+  max_pvalue: 0.025  # one-sided
