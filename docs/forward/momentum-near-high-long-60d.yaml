@@ -1,4 +1,5 @@
-# DRAFT, NOT ENROLLED. UNPROVEN: motivated by published work on momentum
+# ENROLLED 2026-12-29, chosen by the project owner. Do not edit after
+# tracking_start. UNPROVEN: motivated by published work on momentum
 # (Jegadeesh and Titman 1993) and the 52-week high (George and Hwang 2004).
 # No test of this exact rule is written up in this repo; the thresholds are
 # round numbers, not tuned.

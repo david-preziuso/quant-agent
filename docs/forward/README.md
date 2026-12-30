@@ -16,7 +16,12 @@ Rules for a spec:
   positive mean excess on non-overlapping events, a two-sided block-bootstrap
   p-value below `max_pvalue`, and at least `min_independent_events` of them.
   (It is the same p-value the backtests use. Because the mean must also be
-  positive, `max_pvalue: 0.05` amounts to a 2.5% one-sided bar.)
+  positive, `max_pvalue: 0.05` is nominally a 2.5% one-sided bar.)
+- **Known weakness:** the bootstrap groups events by signal date only, so holds
+  that overlap in time are treated as independent. If the stocks share a common
+  movement beyond the beta hedge, a rule with no effect passes too often. In a
+  simulation (80 stocks, two years, 60-day hold) it passed about 3% of the time
+  with no shared movement, 13% with 0.3% a day of it, and 23% with 0.6% a day.
   Otherwise FAILED, or INCONCLUSIVE when the sample is too small.
 
 Only `*.yaml` files in this folder are tracked; `drafts/` holds unproven

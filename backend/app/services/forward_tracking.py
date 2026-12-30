@@ -65,7 +65,8 @@ class VerdictSpec(BaseModel):
     a two-sided p-value below ``max_pvalue`` on at least ``min_independent_events``.
 
     The p-value is the backtests' own (``block_bootstrap_pvalue``). Because the
-    mean must also be positive, ``max_pvalue: 0.05`` is a 2.5% one-sided bar.
+    mean must also be positive, ``max_pvalue: 0.05`` is nominally a 2.5%
+    one-sided bar; see the known weakness in docs/forward/README.md.
     """
 
     date: date

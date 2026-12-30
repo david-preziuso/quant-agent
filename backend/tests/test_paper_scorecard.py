@@ -404,11 +404,15 @@ def test_nightly_hook_reports_a_ledger_failure_without_failing(monkeypatch):
 
 
 def test_drafts_are_valid_unproven_and_not_loaded():
-    drafts = ft.load_specs(ft.FORWARD_DIR / "drafts")
-    assert len(drafts) == 3
-    enrolled = {s.name for s in ft.load_specs()}
-    for s in drafts:
-        assert s.title.startswith("Unproven:") and s.name not in enrolled
+    drafts = ft.load_specs(ROOT / "docs" / "forward" / "drafts")
+    enrolled = ft.load_specs(ROOT / "docs" / "forward")
+    assert {s.name for s in enrolled} == {"momentum-near-high-long-60d"}
+    # Changing this hash means the frozen rule was edited.
+    assert enrolled[0].fingerprint() == "7eb30a7cba15f5c2"
+    assert len(drafts) == 2
+    for s in [*drafts, *enrolled]:
+        assert s.title.startswith("Unproven:")
+    assert not {s.name for s in drafts} & {s.name for s in enrolled}
 
 
 def test_verdict_wording_matches_the_two_sided_pvalue():
