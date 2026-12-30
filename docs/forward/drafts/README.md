@@ -13,8 +13,8 @@ evidence gates, and both already failed a pre-registered test.
 The chances assume the effect continues at exactly its past size and that evidence grows
 with the square root of time: z = z_past × √(2 years / years tested), and a pass needs
 z > 1.96. The past tests charged a flat 5 bps a side; the drafts use the REALISTIC cost
-model, which is never cheaper, so the true chances are a little lower. They also assume the p-value is accurate, which it is not when stocks
-move together (see "Known weakness" in `../README.md`). The expected outcome of
+model, which is never cheaper, so the true chances are a little lower. The verdict test is also
+stricter than the past p-values used here, which lowers them further. The expected outcome of
 enrolling either is FAILED, and the point would be to show the process.
 
 Both of those pre-registrations said that work on the rule stops. Enrolling one is a new

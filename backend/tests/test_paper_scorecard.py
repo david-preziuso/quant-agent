@@ -18,6 +18,7 @@ from app.services import autopilot
 from app.services import forward_tracking as ft
 from app.services import paper_ledger as pl
 from app.services import paper_portfolio as pp
+from app.services.event_study import grouped_mean_test
 from app.services.market_data import persist_bars
 from app.services.paper_scorecard import build_scorecard
 
@@ -408,19 +409,46 @@ def test_drafts_are_valid_unproven_and_not_loaded():
     enrolled = ft.load_specs(ROOT / "docs" / "forward")
     assert {s.name for s in enrolled} == {"momentum-near-high-long-60d"}
     # Changing this hash means the frozen rule was edited.
-    assert enrolled[0].fingerprint() == "7eb30a7cba15f5c2"
+    assert enrolled[0].fingerprint() == "a2c69c18d219d6a4"
     assert len(drafts) == 2
     for s in [*drafts, *enrolled]:
         assert s.title.startswith("Unproven:")
     assert not {s.name for s in drafts} & {s.name for s in enrolled}
 
 
-def test_verdict_wording_matches_the_two_sided_pvalue():
-    from app.services.event_study import block_bootstrap_pvalue
+def test_grouped_mean_test_matches_known_values():
+    # One value per group is the ordinary t test: t = 3 / (sqrt(2.5) / sqrt(5)) = 4.2426, df 4.
+    p, lo, hi = grouped_mean_test([1, 2, 3, 4, 5], [0, 1, 2, 3, 4])
+    assert p == pytest.approx(0.013236, abs=1e-5)
+    assert (lo, hi) == pytest.approx((3 - 1.96324, 3 + 1.96324), abs=1e-3)
+    assert grouped_mean_test([-1, -2, -3, -4, -5], [0, 1, 2, 3, 4])[0] == pytest.approx(p)
+    assert grouped_mean_test([1, 2], [0, 0]) == (None, None, None)
 
-    x = list(np.random.default_rng(0).normal(0.01, 0.05, 80))
-    ids = [str(i) for i in range(80)]
-    p = block_bootstrap_pvalue(x, ids)
-    # Two-sided: the sign of the mean does not matter.
-    assert p == pytest.approx(block_bootstrap_pvalue([-v for v in x], ids))
-    assert "two-sided" in ft.summarize(SPEC, [])["verdict_rule"]
+
+def test_verdict_does_not_pass_noise_that_stocks_share():
+    """No effect, but overlapping holds share market moves: about 2.5% may pass."""
+    rng = np.random.default_rng(3)
+    hold, n, days, runs = 20, 40, 504, 400
+    by_date = grouped = 0
+    for _ in range(runs):
+        shared = rng.normal(0, 0.006, (days + hold, 1))
+        path = np.vstack([np.zeros((1, n)), (shared + rng.normal(0, 0.015, (days + hold, n))).cumsum(0)])
+        start = np.add.outer(np.arange(0, days - 2 * hold, hold + 5), rng.integers(0, hold, n))
+        x = (path[start + hold, np.arange(n)] - path[start, np.arange(n)]).ravel()
+        up = x.mean() > 0
+        by_date += up and grouped_mean_test(x, start.ravel())[0] < 0.05
+        grouped += up and grouped_mean_test(x, start.ravel() // (2 * hold))[0] < 0.05
+    assert grouped / runs < 0.06 < 0.1 < by_date / runs
+
+
+def test_results_after_the_verdict_date_change_nothing():
+    spec = _spec(verdict={"date": "2026-01-14", "min_independent_events": 10, "max_pvalue": 0.05})
+    late = _close(_row("AAA", D[6]), entry=D[7], exit_=D[9], net=0.5)
+    s = ft.summarize(spec, [_close(_row("BBB")), late], today=date(2026, 2, 1))
+    assert s["mean_excess"] == 0.018 and s["closed"] == 2 and s["verdict"] == "INCONCLUSIVE"
+
+
+def test_windows_are_two_holding_periods_of_sessions():
+    assert [ft.verdict_window(SPEC, d) for d in D] == [0] * 6 + [1] * 4
+    assert ft.verdict_window(SPEC, date(2027, 1, 4)) == 250 // 6  # across a year end
+    assert "windows of 6 trading days" in ft.summarize(SPEC, [])["verdict_rule"]

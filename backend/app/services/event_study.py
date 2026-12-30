@@ -354,6 +354,37 @@ def block_bootstrap_pvalue(
     return float(math.erfc(abs(mean / se) / math.sqrt(2.0)))
 
 
+def grouped_mean_test(
+    values: list[float], groups: list[int], *, alpha: float = 0.05
+) -> tuple[float | None, float | None, float | None]:
+    """Two-sided p-value and confidence interval for the mean, from group totals.
+
+    Values in one group may move together in any way; only the groups are
+    treated as independent. The spread of the group totals is compared with a
+    Student t distribution with (groups - 1) degrees of freedom, so few groups
+    give a wide interval. Returns (p, low, high), all None with one group.
+    """
+    x = np.asarray(values, dtype=float)
+    labels, index = np.unique(np.asarray(groups), return_inverse=True)
+    g = len(labels)
+    if g < 2:
+        return None, None, None
+    mean = float(x.mean())
+    totals = np.bincount(index, x - mean)
+    se = float(np.sqrt(g / (g - 1) * (totals**2).sum()) / len(x))
+    if se <= 1e-15:
+        return (0.0 if abs(mean) > 1e-15 else 1.0), mean, mean
+    # With t = sqrt(df) * tan(a), P(|T| < t) is the integral of cos(a)^(df-1).
+    df = g - 1
+    angle = np.linspace(0.0, np.pi / 2, 20_001)
+    density = np.cos(angle) ** (df - 1)
+    cdf = np.concatenate(([0.0], np.cumsum((density[1:] + density[:-1]) / 2)))
+    cdf /= cdf[-1]
+    p = 1.0 - float(np.interp(np.arctan(abs(mean) / se / np.sqrt(df)), angle, cdf))
+    half = float(np.sqrt(df) * np.tan(np.interp(1.0 - alpha, cdf, angle))) * se
+    return p, mean - half, mean + half
+
+
 def select_non_overlapping_trades(
     trades: list[TradeRecord],
 ) -> list[TradeRecord]:

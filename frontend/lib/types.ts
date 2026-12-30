@@ -712,6 +712,8 @@ export interface ForwardRule {
   recorded_live: number;
   independent_events: number;
   min_independent_events: number;
+  windows: number;
+  min_windows: number;
   mean_excess: number | null;
   all_events_mean_excess: number | null;
   hit_rate: number | null;

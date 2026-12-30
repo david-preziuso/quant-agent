@@ -55,7 +55,8 @@ function Verdicts({ rules }: { rules: PaperScorecard["rules"] }) {
               </span>
             </div>
             <p className="text-xs leading-relaxed text-ink-500">
-              {r.verdict_rule} So far: {r.independent_events} independent events, mean hedged excess{" "}
+              {r.verdict_rule} So far: {r.independent_events} non-overlapping events in{" "}
+              {r.windows} windows, mean hedged excess{" "}
               {pct(r.mean_excess)}
               {r.pvalue == null ? "" : `, two-sided p ${r.pvalue.toFixed(3)}`}. Interim numbers decide nothing.
             </p>

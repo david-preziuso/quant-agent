@@ -13,15 +13,24 @@ Rules for a spec:
   hash of the frozen fields; an edit is flagged on the Overview and in the digest.
   To change a rule, write a new spec with a new `name`.
 - The verdict is decided once, on `verdict.date`, never earlier: PASSED needs a
-  positive mean excess on non-overlapping events, a two-sided block-bootstrap
-  p-value below `max_pvalue`, and at least `min_independent_events` of them.
-  (It is the same p-value the backtests use. Because the mean must also be
-  positive, `max_pvalue: 0.05` is nominally a 2.5% one-sided bar.)
-- **Known weakness:** the bootstrap groups events by signal date only, so holds
-  that overlap in time are treated as independent. If the stocks share a common
-  movement beyond the beta hedge, a rule with no effect passes too often. In a
-  simulation (80 stocks, two years, 60-day hold) it passed about 3% of the time
-  with no shared movement, 13% with 0.3% a day of it, and 23% with 0.6% a day.
+  positive mean excess on non-overlapping events, a two-sided p-value below
+  `max_pvalue`, at least `min_independent_events` of them, and signals in at
+  least 4 separate windows. Results after that date change nothing.
+- The p-value (`verdict.method: overlap_grouped_t`) groups signals into windows
+  two holding periods long and treats only the windows as independent, using a
+  Student t test. Because the mean must also be positive, `max_pvalue: 0.05` is
+  a 2.5% one-sided bar. The backtests' own p-value groups by signal date only.
+  Simulated with 80 stocks, two years and a 60-day hold, a rule with **no
+  effect** passes this often:
+
+  | Shared daily movement left after the hedge | Grouped by date (backtests) | This test |
+  |---|---|---|
+  | none | 3% | 2% |
+  | 0.3% | 16% | 4% |
+  | 0.6% | 24% | 3% |
+
+  The price is power: a real effect of +3% per 60-day trade is confirmed 63% of
+  the time at 0.3% shared movement and 27% at 0.6%.
   Otherwise FAILED, or INCONCLUSIVE when the sample is too small.
 
 Only `*.yaml` files in this folder are tracked; `drafts/` holds unproven
